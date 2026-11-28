@@ -5,7 +5,7 @@ Self-hosted compiler for the Lunso programming language.
 ## Requirements
 
 - [QBE](https://c9x.me/compile/) (>= 1.3)
-- [lunsoc v0.6.2](https://github.com/lunso-lang/lunsoc/releases/tag/v0.6.2)
+- [lunsoc v0.6.3](https://github.com/lunso-lang/lunsoc/releases/tag/v0.6.3)
 - C compiler (`cc`), `make`, `python3`
 
 ## Build & Test

@@ -2,6 +2,17 @@
 
 All notable changes to `lunsoc` are documented in this file.
 
+## [0.6.3] - 2026-11-28
+
+### Added
+- `std.mem`: added heap allocator primitives (`alloc_raw`, `realloc_raw`, `free_raw`) and `new_arena()`.
+- `std.str`: added heap-backed `String` (`string_new`, `string_from`, `append`, `push`, `str`, `as_slice`, `as_const_slice`, `clear`, `deinit`).
+- `std.collections`: added `vec_new()`, `hashmap_new()`, and `deinit()`.
+- `std.io`: added `readln()` and `prompt(msg)` returning `str.String`.
+- `std.console`: added ANSI color and terminal helpers.
+- Compiler diagnostics: added colored errors, token underlines (`^~~~`), definition notes, and Rust-style error layout.
+- Driver: auto-detect `std` directory and `std-linux-x86_64.o` relative to the executable.
+
 ## [0.6.2] - 2026-11-28
 
 ### Added
