@@ -487,9 +487,13 @@ pub struct String {
         return self.data[0..self.len]
     }
 
-    pub fun as_const_slice(self: *const Self): []const u8 {
+    pub fun str(self: *const Self): []const u8 {
         if self == null || self.len == 0 { return "" }
         return self.data[0..self.len]
+    }
+
+    pub fun as_const_slice(self: *const Self): []const u8 {
+        return self.str()
     }
 
     pub fun clear(self: *Self) {
