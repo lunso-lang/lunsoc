@@ -1,3 +1,4 @@
+import std.console
 import std.file
 import std.fmt
 import std.fs
@@ -50,9 +51,21 @@ fun has_lexeme(kind: lexer.TokenKind): bool {
     }
 }
 
-fun report_error(path: []const u8, source: []const u8, tok: lexer.Token, msg: []const u8): i32 {
-    io.eprintfln("{}:{}:{}: {}", path, tok.line, tok.column, msg)
-    modules.print_caret(source, 0, len(source) as u32, tok.offset as u32, tok.line, tok.column)
+fun report_error(arena: *mem.Arena, path: []const u8, source: []const u8, tok: lexer.Token, msg: []const u8): i32 {
+    var color = console.is_color_enabled(arena)
+    if color { io.write_bytes(2, console.BOLD) }
+    io.eprint(path)
+    io.eprint(":")
+    fmt.print_u64(2, tok.line)
+    io.eprint(":")
+    fmt.print_u64(2, tok.column)
+    io.eprint(": ")
+    if color { io.write_bytes(2, console.RESET) }
+    if color { io.write_bytes(2, console.BOLD) }
+    console.eprint_styled(console.BRIGHT_RED, "error: ", color)
+    console.eprint_styled(console.BOLD, msg, color)
+    io.eprintln("")
+    modules.print_caret_styled(source, 0, len(source) as u32, tok.offset as u32, tok.line, tok.column, tok.length as u32, false, color)
     return 1
 }
 
@@ -69,7 +82,7 @@ fun dump_tokens(path: []u8, source: []u8, arena: *mem.Arena): i32 {
         if err_tok.kind == lexer.TokenKind.Invalid && (err_tok.offset as i64) < len(source) {
             msg = modules.format_unexpected_byte(arena, source[err_tok.offset])
         }
-        return report_error(path, source, err_tok, msg)
+        return report_error(arena, path, source, err_tok, msg)
     }
 
     for tok in tokens.as_slice() {
@@ -93,7 +106,7 @@ fun run_parse(path: []u8, source: []u8, arena: *mem.Arena): i32 {
         if err.token.kind == lexer.TokenKind.Invalid && (err.token.offset as i64) < len(source) {
             msg = modules.format_unexpected_byte(arena, source[err.token.offset])
         }
-        return report_error(path, source, err.token, msg)
+        return report_error(arena, path, source, err.token, msg)
     }
     var nodes: u64 = 0
     if tree.nodes.len > 0 {
@@ -163,7 +176,7 @@ fun run_compile(path: []u8, source: []u8, std_dir: []u8, include_dirs: [][]u8, a
     if !sema.check(arena, &prog.tree, &sem, &serr) {
         modules.report(&prog, serr.offset, serr.message)
         if serr.note_offset != 0 {
-            modules.report(&prog, serr.note_offset, serr.note_message)
+            modules.report_note(&prog, serr.note_offset, serr.note_message)
         }
         return 1
     }
