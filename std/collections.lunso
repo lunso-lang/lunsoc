@@ -26,11 +26,38 @@ fun col_str_clone(arena: *mem.Arena, s: []const u8): []u8 {
     return buf[0..n]
 }
 
+pub fun vec_new[T](): Vec[T] {
+    return Vec[T] {
+        data: null,
+        len: 0,
+        cap: 0,
+        arena: null,
+    }
+}
+
 pub struct Vec[T] {
     data: *T
     len: u64
     cap: u64
     arena: *mem.Arena
+
+    pub fun new(): Vec[T] {
+        return Vec[T] {
+            data: null,
+            len: 0,
+            cap: 0,
+            arena: null,
+        }
+    }
+
+    pub fun deinit(self: *Self) {
+        if self != null && self.arena == null {
+            mem.free_raw(self.data as *u8)
+            self.data = null
+            self.len = 0
+            self.cap = 0
+        }
+    }
 
     pub fun init(self: *Self, arena: *mem.Arena, initial_cap: u64): i64 {
         if self == null || arena == null {
@@ -47,7 +74,7 @@ pub struct Vec[T] {
     }
 
     pub fun reserve(self: *Self, min_cap: u64): i64 {
-        if self == null || self.arena == null {
+        if self == null {
             return -22
         }
         if min_cap <= self.cap {
@@ -78,14 +105,24 @@ pub struct Vec[T] {
         }
 
         var raw: *u8
-        var status = self.arena.alloc(new_cap * elem_size, elem_align(elem_size), &raw)
-        if status < 0 {
-            return status
+        if self.arena != null {
+            var status = self.arena.alloc(new_cap * elem_size, elem_align(elem_size), &raw)
+            if status < 0 {
+                return status
+            }
+        } else {
+            raw = mem.alloc_raw(new_cap * elem_size)
+            if raw == null {
+                return -12
+            }
         }
 
         var new_data = raw as *T
         for i in 0..self.len {
             new_data[i] = self.data[i]
+        }
+        if self.arena == null {
+            mem.free_raw(self.data as *u8)
         }
         self.data = new_data
         self.cap = new_cap
@@ -254,7 +291,7 @@ pub struct StrMap[V] {
     }
 
     pub fun reserve(self: *Self, min_cap: u64): i64 {
-        if self == null || self.arena == null {
+        if self == null {
             return -22
         }
         var new_cap = next_pow2(min_cap)
@@ -499,6 +536,19 @@ pub struct Stack[T] {
     }
 }
 
+pub fun hashmap_new[K: Eq + Hash, V](): HashMap[K, V] {
+    return HashMap[K, V] {
+        keys: null,
+        values: null,
+        hashes: null,
+        states: null,
+        len: 0,
+        used: 0,
+        cap: 0,
+        arena: null,
+    }
+}
+
 pub struct HashMap[K: Eq + Hash, V] {
     keys: *K
     values: *V
@@ -508,6 +558,22 @@ pub struct HashMap[K: Eq + Hash, V] {
     used: u64
     cap: u64
     arena: *mem.Arena
+
+    pub fun deinit(self: *Self) {
+        if self != null && self.arena == null {
+            mem.free_raw(self.keys as *u8)
+            mem.free_raw(self.values as *u8)
+            mem.free_raw(self.hashes as *u8)
+            mem.free_raw(self.states)
+            self.keys = null
+            self.values = null
+            self.hashes = null
+            self.states = null
+            self.len = 0
+            self.used = 0
+            self.cap = 0
+        }
+    }
 
     pub fun init(self: *Self, arena: *mem.Arena, initial_cap: u64): i64 {
         if self == null || arena == null {
@@ -528,7 +594,7 @@ pub struct HashMap[K: Eq + Hash, V] {
     }
 
     pub fun reserve(self: *Self, min_cap: u64): i64 {
-        if self == null || self.arena == null {
+        if self == null {
             return -22
         }
         var new_cap = next_pow2(min_cap)
@@ -543,14 +609,34 @@ pub struct HashMap[K: Eq + Hash, V] {
         var next_values: *V
         var next_hashes: *u64
         var next_states: *u8
-        var status = mem.alloc_many(self.arena, new_cap, &next_keys)
-        if status < 0 { return status }
-        status = mem.alloc_many(self.arena, new_cap, &next_values)
-        if status < 0 { return status }
-        status = mem.alloc_many(self.arena, new_cap, &next_hashes)
-        if status < 0 { return status }
-        status = mem.alloc_many(self.arena, new_cap, &next_states)
-        if status < 0 { return status }
+        if self.arena != null {
+            var status = mem.alloc_many(self.arena, new_cap, &next_keys)
+            if status < 0 { return status }
+            status = mem.alloc_many(self.arena, new_cap, &next_values)
+            if status < 0 { return status }
+            status = mem.alloc_many(self.arena, new_cap, &next_hashes)
+            if status < 0 { return status }
+            status = mem.alloc_many(self.arena, new_cap, &next_states)
+            if status < 0 { return status }
+        } else {
+            var kp: K
+            var vp: V
+            var ks = size_of(kp)
+            var vs = size_of(vp)
+            if ks == 0 { ks = 1 }
+            if vs == 0 { vs = 1 }
+            next_keys = mem.alloc_raw(new_cap * ks) as *K
+            next_values = mem.alloc_raw(new_cap * vs) as *V
+            next_hashes = mem.alloc_raw(new_cap * 8) as *u64
+            next_states = mem.alloc_raw(new_cap)
+            if next_keys == null || next_values == null || next_hashes == null || next_states == null {
+                mem.free_raw(next_keys as *u8)
+                mem.free_raw(next_values as *u8)
+                mem.free_raw(next_hashes as *u8)
+                mem.free_raw(next_states)
+                return -12
+            }
+        }
 
         for i in 0..new_cap {
             next_states[i] = SLOT_EMPTY
@@ -585,6 +671,7 @@ pub struct HashMap[K: Eq + Hash, V] {
         if self == null || self.cap == 0 || self.len == 0 {
             return -1
         }
+
         var mask = self.cap - 1
         var idx = h & mask
         for _ in 0..self.cap {
@@ -627,7 +714,7 @@ pub struct HashMap[K: Eq + Hash, V] {
     }
 
     pub fun put(self: *Self, key: K, value: V): i64 {
-        if self == null || self.arena == null {
+        if self == null {
             return -22
         }
         if self.cap == 0 || (self.used + 1) * 10 >= self.cap * 7 {

@@ -1,3 +1,34 @@
+ext fun malloc(size: u64): *u8
+ext fun realloc(ptr: *u8, size: u64): *u8
+ext fun free(ptr: *u8)
+
+pub fun alloc_raw(size: u64): *u8 {
+    if size == 0 { return null }
+    return malloc(size)
+}
+
+pub fun realloc_raw(ptr: *u8, size: u64): *u8 {
+    if size == 0 {
+        if ptr != null { free(ptr) }
+        return null
+    }
+    return realloc(ptr, size)
+}
+
+pub fun free_raw(ptr: *u8) {
+    if ptr != null {
+        free(ptr)
+    }
+}
+
+pub fun new_arena(): Arena {
+    return Arena {
+        head: null,
+        current: null,
+        block_size: 4096,
+    }
+}
+
 struct Block {
     next: *Block
     size: u64
