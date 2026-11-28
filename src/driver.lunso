@@ -53,18 +53,10 @@ fun has_lexeme(kind: lexer.TokenKind): bool {
 
 fun report_error(arena: *mem.Arena, path: []const u8, source: []const u8, tok: lexer.Token, msg: []const u8): i32 {
     var color = console.is_color_enabled(arena)
-    if color { io.write_bytes(2, console.BOLD) }
-    io.eprint(path)
-    io.eprint(":")
-    fmt.print_u64(2, tok.line)
-    io.eprint(":")
-    fmt.print_u64(2, tok.column)
-    io.eprint(": ")
-    if color { io.write_bytes(2, console.RESET) }
-    if color { io.write_bytes(2, console.BOLD) }
-    console.eprint_styled(console.BRIGHT_RED, "error: ", color)
-    console.eprint_styled(console.BOLD, msg, color)
-    io.eprintln("")
+    var lbuf: [32]u8
+    var pad_w = fmt.u64_to_buf(tok.line, &lbuf[0], 32) as u64
+    if pad_w < 2 { pad_w = 2 }
+    modules.print_rust_header(path, tok.line, tok.column, msg, pad_w, false, color)
     modules.print_caret_styled(source, 0, len(source) as u32, tok.offset as u32, tok.line, tok.column, tok.length as u32, false, color)
     return 1
 }
