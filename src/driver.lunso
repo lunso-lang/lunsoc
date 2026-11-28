@@ -1,3 +1,4 @@
+import std.console
 import std.file
 import std.fmt
 import std.fs
@@ -50,9 +51,13 @@ fun has_lexeme(kind: lexer.TokenKind): bool {
     }
 }
 
-fun report_error(path: []const u8, source: []const u8, tok: lexer.Token, msg: []const u8): i32 {
-    io.eprintfln("{}:{}:{}: {}", path, tok.line, tok.column, msg)
-    modules.print_caret(source, 0, len(source) as u32, tok.offset as u32, tok.line, tok.column)
+fun report_error(arena: *mem.Arena, path: []const u8, source: []const u8, tok: lexer.Token, msg: []const u8): i32 {
+    var color = console.is_color_enabled(arena)
+    var lbuf: [32]u8
+    var pad_w = fmt.u64_to_buf(tok.line, &lbuf[0], 32) as u64
+    if pad_w < 2 { pad_w = 2 }
+    modules.print_rust_header(path, tok.line, tok.column, msg, pad_w, false, color)
+    modules.print_caret_styled(source, 0, len(source) as u32, tok.offset as u32, tok.line, tok.column, tok.length as u32, false, color)
     return 1
 }
 
@@ -69,7 +74,7 @@ fun dump_tokens(path: []u8, source: []u8, arena: *mem.Arena): i32 {
         if err_tok.kind == lexer.TokenKind.Invalid && (err_tok.offset as i64) < len(source) {
             msg = modules.format_unexpected_byte(arena, source[err_tok.offset])
         }
-        return report_error(path, source, err_tok, msg)
+        return report_error(arena, path, source, err_tok, msg)
     }
 
     for tok in tokens.as_slice() {
@@ -93,7 +98,7 @@ fun run_parse(path: []u8, source: []u8, arena: *mem.Arena): i32 {
         if err.token.kind == lexer.TokenKind.Invalid && (err.token.offset as i64) < len(source) {
             msg = modules.format_unexpected_byte(arena, source[err.token.offset])
         }
-        return report_error(path, source, err.token, msg)
+        return report_error(arena, path, source, err.token, msg)
     }
     var nodes: u64 = 0
     if tree.nodes.len > 0 {
@@ -103,7 +108,7 @@ fun run_parse(path: []u8, source: []u8, arena: *mem.Arena): i32 {
     return 0
 }
 
-const VERSION: []u8 = "lunsoc 0.6.2"
+const VERSION: []u8 = "lunsoc 0.6.3"
 
 enum Mode : u8 {
     Tokens,
@@ -163,7 +168,7 @@ fun run_compile(path: []u8, source: []u8, std_dir: []u8, include_dirs: [][]u8, a
     if !sema.check(arena, &prog.tree, &sem, &serr) {
         modules.report(&prog, serr.offset, serr.message)
         if serr.note_offset != 0 {
-            modules.report(&prog, serr.note_offset, serr.note_message)
+            modules.report_note(&prog, serr.note_offset, serr.note_message)
         }
         return 1
     }
@@ -198,13 +203,109 @@ fun run_compile(path: []u8, source: []u8, std_dir: []u8, include_dirs: [][]u8, a
     return 0
 }
 
-fun resolve_std_obj(arena: *mem.Arena): []u8 {
+fun resolve_exe_dir(arena: *mem.Arena, prog_name: []u8): []u8 {
+    if str.index_of(prog_name, '/') >= 0 {
+        return path.dirname(prog_name)
+    }
+    var path_env: []u8
+    if os.getenv("PATH", arena, &path_env) != 0 || len(path_env) == 0 {
+        return ""
+    }
+    var n = len(path_env)
+    var start: i64 = 0
+    for var i: i64 = 0; i <= n; i += 1 {
+        if i == n || path_env[i] == ':' {
+            var dir = path_env[start..i]
+            if len(dir) > 0 {
+                var cand = path.join(arena, dir, prog_name)
+                if file.exists(cand) {
+                    return dir
+                }
+            }
+            start = i + 1
+        }
+    }
+    return ""
+}
+
+fun has_std_dir(arena: *mem.Arena, dir: []const u8): bool {
+    if len(dir) == 0 { return false }
+    return file.exists(path.join(arena, dir, "io.lunso"))
+}
+
+fun resolve_std_dir(arena: *mem.Arena, override: []u8, exe_dir: []u8): []u8 {
+    if len(override) > 0 {
+        return override
+    }
+    var env_val: []u8
+    if os.getenv("LUNSO_STD_DIR", arena, &env_val) == 0 && len(env_val) > 0 {
+        return env_val
+    }
+    if len(exe_dir) > 0 {
+        var c1 = path.join(arena, exe_dir, "std")
+        if has_std_dir(arena, c1) { return c1 }
+        var c2 = path.join(arena, exe_dir, "../std")
+        if has_std_dir(arena, c2) { return c2 }
+    }
+    if has_std_dir(arena, "std") {
+        return "std"
+    }
+    var home: []u8
+    if os.getenv("HOME", arena, &home) == 0 && len(home) > 0 {
+        var c3 = path.join(arena, home, ".local/share/lunso/std")
+        if has_std_dir(arena, c3) { return c3 }
+    }
+    if has_std_dir(arena, "/usr/local/share/lunso/std") {
+        return "/usr/local/share/lunso/std"
+    }
+    if has_std_dir(arena, "/usr/local/lib/lunso/std") {
+        return "/usr/local/lib/lunso/std"
+    }
+    return ""
+}
+
+fun resolve_std_obj(arena: *mem.Arena, exe_dir: []u8, std_dir: []u8): []u8 {
     var env_val: []u8
     if process.getenv("LUNSO_STD_OBJ", arena, &env_val) == 0 && len(env_val) > 0 {
         return env_val
     }
+    if len(exe_dir) > 0 {
+        var c1 = path.join(arena, exe_dir, "std-linux-x86_64.o")
+        if fs.exists(c1) { return c1 }
+        var c2 = path.join(arena, exe_dir, "../build/std-linux-x86_64.o")
+        if fs.exists(c2) { return c2 }
+    }
     if fs.exists("build/std-linux-x86_64.o") {
         return "build/std-linux-x86_64.o"
+    }
+    var home: []u8
+    if os.getenv("HOME", arena, &home) == 0 && len(home) > 0 {
+        var c3 = path.join(arena, home, ".local/share/lunso/std-linux-x86_64.o")
+        if fs.exists(c3) { return c3 }
+    }
+    if fs.exists("/usr/local/lib/lunso/std-linux-x86_64.o") {
+        return "/usr/local/lib/lunso/std-linux-x86_64.o"
+    }
+    if fs.exists("/usr/local/share/lunso/std-linux-x86_64.o") {
+        return "/usr/local/share/lunso/std-linux-x86_64.o"
+    }
+    if len(std_dir) > 0 {
+        var asm_src = path.join(arena, std_dir, "platform/linux_x86_64.s")
+        if fs.exists(asm_src) {
+            var cached: []u8 = "/tmp/lunsoc-std-linux-x86_64.o"
+            if !fs.exists(cached) {
+                var cc: []u8 = "cc"
+                var cc_env: []u8
+                if os.getenv("CC", arena, &cc_env) == 0 && len(cc_env) > 0 {
+                    cc = cc_env
+                }
+                var cc_args: [5][]u8 = [cc, "-c", asm_src, "-o", cached]
+                _ = os.run(cc, cc_args[0..5])
+            }
+            if fs.exists(cached) {
+                return cached
+            }
+        }
     }
     return ""
 }
@@ -370,11 +471,13 @@ pub fun run(arena: *mem.Arena, argv: [][]u8): i32 {
     } else if mode == Mode.Parse {
         rc = run_parse(path, source, arena)
     } else {
+        var exe_dir = resolve_exe_dir(arena, prog_name)
+        var resolved_std = resolve_std_dir(arena, std_dir, exe_dir)
         if allows_output && len(output) == 0 {
             output = default_output_name(arena, path, mode)
         }
         if allows_link && !nostdlib && objects.len == 0 {
-            var std_obj = resolve_std_obj(arena)
+            var std_obj = resolve_std_obj(arena, exe_dir, resolved_std)
             if len(std_obj) > 0 {
                 objects.push_value(std_obj)
             }
@@ -389,7 +492,7 @@ pub fun run(arena: *mem.Arena, argv: [][]u8): i32 {
             objects: objects.as_slice(),
         }
         var run_args = argv[run_args_start..len(argv)]
-        rc = run_compile(path, source, std_dir, include_dirs.as_slice(), arena, mode, &opts, run_args)
+        rc = run_compile(path, source, resolved_std, include_dirs.as_slice(), arena, mode, &opts, run_args)
     }
 
     return rc

@@ -1,3 +1,4 @@
+import std.console
 import std.file
 import std.fmt
 import std.io
@@ -72,7 +73,25 @@ pub fun find_file_at(files: []ModuleFile, offset: u32): i64 {
     return -1
 }
 
-pub fun print_caret(src: []u8, file_start: u32, file_end: u32, offset: u32, line: u64, col: u64) {
+fun token_underline_len(src: []u8, line_end: u32, offset: u32): u32 {
+    if offset >= line_end { return 1 }
+    var ch = src[offset]
+    if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' {
+        var p = offset
+        for p < line_end {
+            var c = src[p]
+            if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_') {
+                break
+            }
+            p += 1
+        }
+        return p - offset
+    }
+    return 1
+}
+
+pub fun print_caret_styled(src: []u8, file_start: u32, file_end: u32, offset: u32, line: u64, col: u64,
+                           span_len: u32, is_note: bool, color: bool) {
     if offset < file_start || offset > file_end || (file_end as i64) > len(src) {
         return
     }
@@ -94,16 +113,29 @@ pub fun print_caret(src: []u8, file_start: u32, file_end: u32, offset: u32, line
     }
     var num_buf: [32]u8
     var num_len = fmt.u64_to_buf(line, &num_buf[0], 32)
-    io.eprint("  ")
-    io.write_bytes(2, num_buf[0..num_len])
-    io.eprint(" | ")
+    var pad_w = num_len
+    if pad_w < 2 { pad_w = 2 }
+
+    // Top empty gutter: `   |`
+    io.eprint(" ")
+    for _ in 0..pad_w { io.eprint(" ") }
+    console.eprint_styled(console.BRIGHT_BLUE, " |\n", color)
+
+    // Source line: ` 6 | <code>`
+    io.eprint(" ")
+    for _ in 0..(pad_w - num_len) { io.eprint(" ") }
+    if color { io.write_bytes(2, console.BOLD) }
+    console.eprint_styled(console.BRIGHT_BLUE, num_buf[0..num_len], color)
+    if color { io.write_bytes(2, console.BOLD) }
+    console.eprint_styled(console.BRIGHT_BLUE, " | ", color)
     io.write_bytes(2, src[(line_start as i64)..(line_end as i64)])
     io.eprintln("")
-    io.eprint("  ")
-    for _ in 0..num_len {
-        io.eprint(" ")
-    }
-    io.eprint(" | ")
+
+    // Caret line: `   |     ^^^`
+    io.eprint(" ")
+    for _ in 0..pad_w { io.eprint(" ") }
+    if color { io.write_bytes(2, console.BOLD) }
+    console.eprint_styled(console.BRIGHT_BLUE, " | ", color)
     var p = line_start
     for p < offset && p < line_end {
         if src[p] == '\t' {
@@ -116,10 +148,65 @@ pub fun print_caret(src: []u8, file_start: u32, file_end: u32, offset: u32, line
     if p == line_end && col > ((line_end - line_start) as u64) + 1 {
         // clamp at end of line
     }
-    io.eprintln("^")
+    var ulen = span_len
+    if ulen == 0 {
+        ulen = token_underline_len(src, line_end, offset)
+    }
+    var avail = line_end - p
+    if avail == 0 { avail = 1 }
+    if ulen > avail { ulen = avail }
+    var caret_style = console.BRIGHT_RED
+    if is_note { caret_style = console.BRIGHT_CYAN }
+    if color { io.write_bytes(2, console.BOLD) }
+    if color { io.write_bytes(2, caret_style) }
+    for var k: u32 = 0; k < ulen; k += 1 {
+        io.eprint("^")
+    }
+    if color { io.write_bytes(2, console.RESET) }
+    io.eprintln("")
+
+    // Bottom empty gutter: `   |`
+    io.eprint(" ")
+    for _ in 0..pad_w { io.eprint(" ") }
+    console.eprint_styled(console.BRIGHT_BLUE, " |\n", color)
 }
 
-pub fun report(program: *ModuleProgram, offset: u32, message: []u8) {
+pub fun print_caret(src: []u8, file_start: u32, file_end: u32, offset: u32, line: u64, col: u64) {
+    print_caret_styled(src, file_start, file_end, offset, line, col, 1, false, false)
+}
+
+pub fun print_rust_header(path: []const u8, line: u64, col: u64, message: []const u8,
+                           pad_w: u64, is_note: bool, color: bool) {
+    if is_note {
+        if color { io.write_bytes(2, console.BOLD) }
+        console.eprint_styled(console.BRIGHT_CYAN, "note", color)
+    } else {
+        if color { io.write_bytes(2, console.BOLD) }
+        console.eprint_styled(console.BRIGHT_RED, "error", color)
+    }
+    if color { io.write_bytes(2, console.BOLD) }
+    io.eprint(": ")
+    io.eprint(message)
+    if color { io.write_bytes(2, console.RESET) }
+    io.eprintln("")
+
+    for _ in 0..pad_w { io.eprint(" ") }
+    if color { io.write_bytes(2, console.BOLD) }
+    console.eprint_styled(console.BRIGHT_BLUE, "--> ", color)
+    var lbuf: [32]u8
+    var llen = fmt.u64_to_buf(line, &lbuf[0], 32)
+    var cbuf: [32]u8
+    var clen = fmt.u64_to_buf(col, &cbuf[0], 32)
+    io.eprint(path)
+    io.eprint(":")
+    io.write_bytes(2, lbuf[0..llen])
+    io.eprint(":")
+    io.write_bytes(2, cbuf[0..clen])
+    io.eprintln("")
+}
+
+fun report_with_kind(program: *ModuleProgram, offset: u32, message: []u8, is_note: bool) {
+    var color = console.is_color_enabled(program.tree.nodes.arena)
     var files = program.files.as_slice()
     var src = program.tree.source
     for var i = len(files); i > 0; i -= 1 {
@@ -141,17 +228,27 @@ pub fun report(program: *ModuleProgram, offset: u32, message: []u8) {
                 col += 1
             }
         }
-        io.eprint(f.path)
-        io.eprint(":")
-        fmt.print_u64(2, line)
-        io.eprint(":")
-        fmt.print_u64(2, col)
-        io.eprint(": ")
-        io.eprintln(message)
-        print_caret(src, f.start, f.start + f.length, offset, line, col)
+        var lbuf: [32]u8
+        var pad_w = fmt.u64_to_buf(line, &lbuf[0], 32) as u64
+        if pad_w < 2 { pad_w = 2 }
+        print_rust_header(f.path, line, col, message, pad_w, is_note, color)
+        print_caret_styled(src, f.start, f.start + f.length, offset, line, col, 0, is_note, color)
         return
     }
+    if is_note {
+        console.eprint_styled(console.BRIGHT_CYAN, "note: ", color)
+    } else {
+        console.eprint_styled(console.BRIGHT_RED, "error: ", color)
+    }
     io.eprintln(message)
+}
+
+pub fun report(program: *ModuleProgram, offset: u32, message: []u8) {
+    report_with_kind(program, offset, message, false)
+}
+
+pub fun report_note(program: *ModuleProgram, offset: u32, message: []u8) {
+    report_with_kind(program, offset, message, true)
 }
 
 fun err_at(l: *Loader, offset: u32, msg: []u8): bool {

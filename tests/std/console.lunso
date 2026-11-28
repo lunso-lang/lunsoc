@@ -1,0 +1,14 @@
+// expect-exit: 0
+import std.console
+import std.mem
+
+fun main(): i32 {
+    var arena: mem.Arena
+    if arena.init(1024) < 0 { return 1 }
+    defer arena.deinit()
+
+    var _c = console.is_color_enabled(&arena)
+    console.write_styled(1, console.GREEN, "ok\n", false)
+    console.print_styled(console.BOLD, "", false)
+    return 0
+}

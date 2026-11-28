@@ -1,0 +1,75 @@
+import std.io
+import std.mem
+import std.os
+
+pub const RESET: []const u8 = "\x1b[0m"
+pub const BOLD: []const u8 = "\x1b[1m"
+pub const DIM: []const u8 = "\x1b[2m"
+pub const UNDERLINE: []const u8 = "\x1b[4m"
+
+pub const BLACK: []const u8 = "\x1b[30m"
+pub const RED: []const u8 = "\x1b[31m"
+pub const GREEN: []const u8 = "\x1b[32m"
+pub const YELLOW: []const u8 = "\x1b[33m"
+pub const BLUE: []const u8 = "\x1b[34m"
+pub const MAGENTA: []const u8 = "\x1b[35m"
+pub const CYAN: []const u8 = "\x1b[36m"
+pub const WHITE: []const u8 = "\x1b[37m"
+
+pub const BRIGHT_RED: []const u8 = "\x1b[91m"
+pub const BRIGHT_GREEN: []const u8 = "\x1b[92m"
+pub const BRIGHT_YELLOW: []const u8 = "\x1b[93m"
+pub const BRIGHT_BLUE: []const u8 = "\x1b[94m"
+pub const BRIGHT_MAGENTA: []const u8 = "\x1b[95m"
+pub const BRIGHT_CYAN: []const u8 = "\x1b[96m"
+
+pub fun is_color_enabled(arena: *mem.Arena): bool {
+    var val: []u8 = ""
+    if os.getenv("NO_COLOR", arena, &val) == 0 && len(val) > 0 {
+        return false
+    }
+    if os.getenv("FORCE_COLOR", arena, &val) == 0 && len(val) > 0 && val != "0" {
+        return true
+    }
+    if os.getenv("CLICOLOR_FORCE", arena, &val) == 0 && len(val) > 0 && val != "0" {
+        return true
+    }
+    if os.getenv("CLICOLOR", arena, &val) == 0 && val == "0" {
+        return false
+    }
+    var term: []u8 = ""
+    if os.getenv("TERM", arena, &term) != 0 || len(term) == 0 || term == "dumb" {
+        return false
+    }
+    return true
+}
+
+pub fun write_styled(fd: i32, style: []const u8, text: []const u8, color: bool) {
+    if color && len(style) > 0 {
+        io.write_bytes(fd, style)
+    }
+    io.write_bytes(fd, text)
+    if color && len(style) > 0 {
+        io.write_bytes(fd, RESET)
+    }
+}
+
+pub fun print_styled(style: []const u8, text: []const u8, color: bool) {
+    write_styled(1, style, text, color)
+}
+
+pub fun eprint_styled(style: []const u8, text: []const u8, color: bool) {
+    write_styled(2, style, text, color)
+}
+
+pub fun clear_line(fd: i32) {
+    io.write_bytes(fd, "\x1b[2K\r")
+}
+
+pub fun hide_cursor(fd: i32) {
+    io.write_bytes(fd, "\x1b[?25l")
+}
+
+pub fun show_cursor(fd: i32) {
+    io.write_bytes(fd, "\x1b[?25h")
+}

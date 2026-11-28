@@ -1,0 +1,34 @@
+// expect-exit: 0
+import std.collections
+import std.mem
+import std.str
+
+fun main(): i32 {
+    // 1. mem.new_arena() without magic 4096
+    var arena = mem.new_arena()
+    defer arena.deinit()
+    var cloned = str.clone(&arena, "hello")
+    if cloned != "hello" { return 1 }
+
+    // 2. str.String without Arena
+    var s = str.string_from("lunso")
+    defer s.deinit()
+    s.append("!")
+    if s.as_const_slice() != "lunso!" { return 2 }
+
+    // 3. vec_new without Arena
+    var v = collections.vec_new.[i32]()
+    defer v.deinit()
+    v.push_value(10)
+    v.push_value(20)
+    if v.len != 2 || v.data[0] != 10 || v.data[1] != 20 { return 3 }
+
+    // 4. hashmap_new without Arena
+    var m = collections.hashmap_new.[[]const u8, i32]()
+    defer m.deinit()
+    m.put("hp", 100)
+    var hp: i32 = 0
+    if !m.get("hp", &hp) || hp != 100 { return 4 }
+
+    return 0
+}
