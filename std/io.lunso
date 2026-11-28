@@ -1,5 +1,6 @@
 import std.fmt
 import std.mem
+import std.str
 
 ext fun lunso_sys_read(fd: i32, buffer: *u8, count: u64): i64
 ext fun lunso_sys_write(fd: i32, buffer: *const u8, count: u64): i64
@@ -30,6 +31,29 @@ pub fun read_exact(buffer: *u8, count: u64): i64 {
         offset += r as u64
     }
     return offset as i64
+}
+
+pub fun readln(): str.String {
+    var out = str.string_new()
+    for {
+        var b: u8 = 0
+        var r = lunso_sys_read(0, &b, 1)
+        for r == -4 {
+            r = lunso_sys_read(0, &b, 1)
+        }
+        if r <= 0 || b == '\n' {
+            break
+        }
+        if b != '\r' {
+            _ = out.push(b)
+        }
+    }
+    return out
+}
+
+pub fun prompt(msg: []const u8): str.String {
+    print(msg)
+    return readln()
 }
 
 pub fun read_line(buffer: *u8, capacity: u64, out: *[]u8): i64 {
