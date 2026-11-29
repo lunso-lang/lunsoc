@@ -21,7 +21,11 @@ Compilation pipeline: `lexer` -> `parser` -> `modules` -> `sema` -> `ir` -> `qbe
 - `src/frontend/ast.lunso` — Arena-backed AST definitions (`Ast`, `AstNode`, `AstData`, `AstFunction`, `AstStruct`, `AstEnum`, `AstTrait`, `AstConst`, `AstImport`, `AstBinding`) and source offset/line/column conversion helpers (`offset_to_pos`, `pos_to_offset`).
 - `src/frontend/parser.lunso` — Recursive-descent parser (`parse`, `parse_append`, `ParseError`). Builds `ast.Ast` nodes from token streams.
 - `src/frontend/modules.lunso` — Module loader & diagnostics (`load`, `load_with_overlays`, `ModuleProgram`, `ModuleFile`). Resolves `import`s across project, `-I`, and `--std` paths, merges modules into a single AST, and formats Rust-style caret diagnostics (`report`, `report_note`, `print_rust_header`, `print_caret_styled`).
-- `src/frontend/sema.lunso` — Semantic analyzer (`check`, `Sema`, `SemaType`, `SemaNode`, `SemaError`). Name/scope resolution, type checking, numeric promotion, generic inference/monomorphization, trait bounds & `impl` checking, tagged union/enum exhaustiveness, and `const` evaluation.
+- `src/frontend/sema.lunso` — Public semantic-analysis model (`Sema`, `SemaType`, `SemaNode`, `SemaError`) and backend-independent type/literal helpers.
+- `src/frontend/sema/context.lunso` — Internal checker state, scopes, node metadata, diagnostics, and name/type lookup primitives.
+- `src/frontend/sema/core.lunso` — Type resolution and layout, `const` evaluation, generic monomorphization, function signatures, and trait checking.
+- `src/frontend/sema/expr_stmt.lunso` — Expression, call, generic-inference, statement, match, and control-flow checking.
+- `src/frontend/sema/check.lunso` — Public `check` orchestrator. Preserves the semantic-analysis pass order from initialization through function-body checking.
 - `src/backend/ir.lunso` — Mid-level Lunso IR (`IrModule`, `IrFunction`, `IrInstruction`, `IrOp`). Lowers typed AST + `Sema` into IR (`lower`) and prints IR (`write`).
 - `src/backend/qbe.lunso` — QBE backend (`write`). Emits QBE IL text from `ir.IrModule`.
 - `src/backend/native.lunso` — Native toolchain driver (`build`, `run_exe`, `NativeOptions`). Invokes `qbe`, assembler/`cc`, and linker (linking `std-linux-x86_64.o` and any `--link` objects), and executes temporary binaries for `--run`.

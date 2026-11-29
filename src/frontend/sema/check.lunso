@@ -1,0 +1,251 @@
+import std.mem
+import std.collections.Vec
+import frontend.ast.*
+import frontend.sema.*
+import frontend.sema.context.*
+import frontend.sema.core.*
+import frontend.sema.expr_stmt.*
+
+pub fun check(arena: *mem.Arena, tree: *Ast, out: *Sema, err: *SemaError): bool {
+    if out.nodes.init(arena, tree.nodes.len + 1) < 0 { return false }
+    if out.functions.init(arena, tree.functions.len + 1) < 0 { return false }
+    if out.records.init(arena, tree.structs.len + 1) < 0 { return false }
+    if out.unions.init(arena, tree.enums.len + 1) < 0 { return false }
+    if out.constants.init(arena, tree.consts.len + 1) < 0 { return false }
+    if out.pointees.init(arena, 32) < 0 { return false }
+    if out.elements.init(arena, 32) < 0 { return false }
+    if out.func_types.init(arena, 16) < 0 { return false }
+    if out.enum_values.init(arena, 32) < 0 { return false }
+    if out.match_values.init(arena, 32) < 0 { return false }
+
+    var empty_sn = SemaNode {
+        type_info: empty_type(),
+        binding: 0,
+        builtin: SemaBuiltin.None,
+        promotion: TypeKind.Invalid,
+        method_call: 0,
+        result_wrap: 0,
+        box_any: false,
+        is_fn_ref: false,
+        is_indirect_call: false,
+        is_boolean_literal: false,
+        borrow_array: false,
+        falls_through: false,
+        is_enum_case: false,
+        is_const: false,
+    }
+    for _ in 0..tree.nodes.len {
+        out.nodes.push(&empty_sn)
+    }
+
+    var c: Checker
+    c.arena = arena
+    c.tree = tree
+    c.sema = out
+    c.err.note_offset = NODE_NONE
+    c.err.note_message = ""
+    c.has_error = false
+    c.scope_depth = 0
+    c.slot_count = 0
+    c.current_fn_idx = ~0 as u32
+    c.recursion_depth = 0
+    c.module = 0
+    c.owner_struct = ~0 as u32
+    c.type_parameters = NodeRange { first: 0, count: 0 }
+    c.instantiation_depth = 0
+    c.locals.init(arena, 64)
+    c.loops.init(arena, 8)
+
+    for i in 0..tree.structs.len {
+        var sr = SemaRecord {
+            declaration: i as u32,
+            size: 0,
+            alignment: 1,
+            state: 0,
+            auto_eq: false,
+            auto_hash: false,
+            fields: Vec[SemaNode] { arena: arena },
+            arguments: Vec[SemaType] { arena: arena },
+        }
+        sr.fields.init(arena, 8)
+        out.records.push(&sr)
+    }
+    for i in 0..tree.enums.len {
+        var su = SemaUnion {
+            declaration: i as u32,
+            size: 0,
+            alignment: 4,
+            state: 0,
+            auto_eq: false,
+            auto_hash: false,
+            variants: Vec[SemaUnionVariant] { arena: arena },
+            arguments: Vec[SemaType] { arena: arena },
+        }
+        su.variants.init(arena, 8)
+        out.unions.push(&su)
+    }
+    for _ in 0..tree.consts.len {
+        var sc = SemaConstant { type_info: empty_type(), bits: 0, str_node: NODE_NONE, state: 0 }
+        out.constants.push(&sc)
+    }
+
+    // Resolve enums
+    var enums = tree.enums.as_slice()
+    var children = tree.children.as_slice()
+    var nodes = tree.nodes.as_slice()
+    for var i: i64 = 0; i < len(enums) && !c.has_error; i += 1 {
+        var edecl = enums[i]
+        c.module = edecl.module
+        if edecl.has_payload {
+            if edecl.type_parameters.count == 0 {
+                resolve_union_layout(&c, i as u32)
+            }
+            continue
+        }
+        if edecl.type_parameters.count > 0 {
+            fail_at(&c, edecl.name.offset, "plain enum without payload cannot have type parameters")
+            break
+        }
+        for var ti: u32 = 0; ti < edecl.traits.count && !c.has_error; ti += 1 {
+            var tn = children[edecl.traits.first + ti]
+            var tidx = resolve_trait_ref(&c, tn)
+            if !c.has_error && !is_eq_trait(&c, tidx) && !is_hash_trait(&c, tidx) {
+                fail(&c, tn, "enum only supports Eq and Hash traits")
+            }
+        }
+        var bt = resolve_enum_backing(&c, edecl)
+        if !c.has_error && !is_integer(bt.kind) {
+            fail(&c, edecl.backing, "enum backing type must be an integer")
+            break
+        }
+        var next_val: u64 = 0
+        for var m: u32 = 0; m < edecl.cases.count && !c.has_error; m += 1 {
+            var cid = children[edecl.cases.first + m]
+            var ec = AstEnumCase { name_length: 0, fields: NodeRange { first: 0, count: 0 }, value: NODE_NONE, has_payload: false }
+            match nodes[cid].data {
+                AstData.EnumCase(cdata) => ec = cdata
+                else => {}
+            }
+            var val = next_val
+            if ec.value != NODE_NONE {
+                var dummy_str: u32 = 0
+                eval_const_expr(&c, ec.value, bt, &val, &dummy_str)
+            }
+            var ev_idx = out.enum_values.len as u32
+            out.enum_values.push_value(val)
+            var sn = out.nodes.data
+            sn[cid].binding = ev_idx
+            next_val = val + 1
+        }
+    }
+
+    // Resolve structs and consts
+    var sdecls = tree.structs.as_slice()
+    for var i: u64 = 0; i < tree.structs.len && !c.has_error; i += 1 {
+        if sdecls[i].type_parameters.count == 0 {
+            resolve_struct_layout(&c, i as u32)
+        }
+    }
+    for var i: u64 = 0; i < tree.consts.len && !c.has_error; i += 1 {
+        var consts = tree.consts.as_slice()
+        if !consts[i].local {
+            check_const_decl(&c, i as u32)
+        }
+    }
+
+    // Register function signatures
+    var fns = tree.functions.as_slice()
+    for var i: i64 = 0; i < len(fns) && !c.has_error; i += 1 {
+        var fdecl = fns[i]
+        var sf = SemaFunction {
+            result: empty_type(),
+            slot_count: 0,
+            declaration: i as u32,
+            owner_record: ~0 as u32,
+            instantiated_at: NODE_NONE,
+            param_types: Vec[SemaType] { arena: arena },
+            arguments: Vec[SemaType] { arena: arena },
+            nodes: Vec[SemaNode] { arena: arena },
+        }
+        sf.param_types.init(arena, 8)
+        out.functions.push(&sf)
+        if fdecl.owner_trait == (~0 as u32) && fdecl.type_parameters.count == 0 {
+            register_fn_sig(&c, i as u32)
+            if !c.has_error && fdecl.body == NODE_NONE {
+                var rk = out.functions.data[i].result.kind
+                if rk == TypeKind.Struct || rk == TypeKind.Array || rk == TypeKind.Slice {
+                    fail_at(&c, fdecl.name.offset, "external results must be scalar")
+                }
+            }
+        }
+    }
+
+    for var i: u64 = 0; i < tree.structs.len && !c.has_error; i += 1 {
+        if sdecls[i].type_parameters.count == 0 {
+            check_struct_traits(&c, i as u32)
+        }
+    }
+
+    // Check function bodies (including generic specializations appended during checking)
+    for var i: i64 = 0; i < (out.functions.len as i64) && !c.has_error; i += 1 {
+        var sf_list = out.functions.data
+        var decl_idx = sf_list[i].declaration
+        var fdecl = fns[decl_idx]
+        if fdecl.body == NODE_NONE || (fdecl.owner_trait != (~0 as u32) && sf_list[i].owner_record == (~0 as u32)) || (fdecl.type_parameters.count > 0 && sf_list[i].arguments.len == 0) {
+            continue
+        }
+        var saved: TypeScope
+        if sf_list[i].owner_record != (~0 as u32) {
+            var sr = &out.records.data[sf_list[i].owner_record]
+            var sdecl = tree.structs.data[sr.declaration]
+            saved = enter_type_scope(&c, fdecl.module, sdecl.type_parameters,
+                                     (sf_list[i].arguments).as_slice(),
+                                     c.instantiation_depth + 1)
+            c.owner_struct = sr.declaration
+        } else {
+            saved = enter_type_scope(&c, fdecl.module, fdecl.type_parameters,
+                                     (sf_list[i].arguments).as_slice(),
+                                     c.instantiation_depth + 1)
+            c.owner_struct = fdecl.owner_struct
+        }
+        c.current_return = sf_list[i].result
+        c.current_fn_idx = i as u32
+        c.locals.len = 0
+        c.loops.len = 0
+        c.scope_depth = 1
+        c.slot_count = 0
+
+        var ptypes = (sf_list[i].param_types).as_slice()
+        for var p: u32 = 0; p < fdecl.parameters.count; p += 1 {
+            var pid = children[fdecl.parameters.first + p]
+            var lv = LocalVar {
+                name: node_ident_span(tree, pid),
+                slot: c.slot_count,
+                type_info: ptypes[p],
+                is_const: false,
+                const_idx: 0,
+                depth: 1,
+            }
+            c.slot_count += 1
+            c.locals.push(&lv)
+        }
+        var falls = check_block(&c, fdecl.body)
+        var needs_return = c.current_return.kind != TypeKind.Void
+        if c.current_return.kind == TypeKind.Result && c.sema.elements.data[c.current_return.element_type].kind == TypeKind.Void {
+            needs_return = false
+        }
+        if !c.has_error && needs_return && falls {
+            fail_at(&c, fdecl.name.offset, "function can finish without returning a value")
+        }
+        sf_list = out.functions.data
+        if c.has_error && sf_list[i].instantiated_at != NODE_NONE {
+            c.err.note_offset = nodes[sf_list[i].instantiated_at].pos
+            c.err.note_message = "generic instantiated here"
+        }
+        sf_list[i].slot_count = c.slot_count
+        leave_type_scope(&c, saved)
+    }
+
+    *err = c.err
+    return !c.has_error
+}

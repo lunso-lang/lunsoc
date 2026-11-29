@@ -12,6 +12,7 @@ import frontend.lexer
 import frontend.parser
 import backend.qbe
 import frontend.sema
+import frontend.sema.check as sema_check
 
 fun parse_u64(s: []u8, out: *u64): bool {
     if len(s) == 0 { return false }
@@ -36,7 +37,7 @@ fun fuzz_one(arena: *mem.Arena, src: []u8) {
 
     var sem: sema.Sema
     var serr: sema.SemaError
-    if !sema.check(arena, &tree, &sem, &serr) { return }
+    if !sema_check.check(arena, &tree, &sem, &serr) { return }
 
     var mod: ir.IrModule
     if !ir.lower(arena, &tree, &sem, &mod) { return }

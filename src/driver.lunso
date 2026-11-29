@@ -17,6 +17,7 @@ import backend.native
 import frontend.parser
 import backend.qbe
 import frontend.sema
+import frontend.sema.check as sema_check
 
 fun print_lexeme(bytes: []const u8) {
     for i, b in bytes {
@@ -165,7 +166,7 @@ fun run_compile(path: []u8, source: []u8, std_dir: []u8, include_dirs: [][]u8, a
     }
     var sem: sema.Sema
     var serr: sema.SemaError
-    if !sema.check(arena, &prog.tree, &sem, &serr) {
+    if !sema_check.check(arena, &prog.tree, &sem, &serr) {
         modules.report(&prog, serr.offset, serr.message)
         if serr.note_offset != 0 {
             modules.report_note(&prog, serr.note_offset, serr.note_message)

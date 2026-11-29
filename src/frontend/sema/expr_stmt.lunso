@@ -1,0 +1,2015 @@
+import std.collections.Vec
+import frontend.ast.*
+import frontend.sema.*
+import frontend.sema.context.*
+import frontend.sema.core.*
+
+fun check_value(c: *Checker, id: u32, expected: SemaType): SemaType {
+    var t = check_expr(c, id, expected)
+    if c.has_error || expected.kind == TypeKind.Invalid {
+        return t
+    }
+    if same_type(c, t, expected) {
+        return t
+    }
+    if expected.kind == TypeKind.Result {
+        if t.kind == TypeKind.Error {
+            var sn = node_info(c, id)
+            sn.result_wrap = 2
+            sn.type_info = expected
+            return expected
+        }
+        var inner_exp = c.sema.elements.data[expected.element_type]
+        if inner_exp.kind == TypeKind.Void {
+            return fail(c, id, "cannot return a value from !void")
+        }
+        check_value(c, id, inner_exp)
+        if !c.has_error {
+            node_info(c, id).result_wrap = 1
+        }
+        return expected
+    }
+    if expected.kind == TypeKind.Any {
+        if t.kind == TypeKind.Array {
+            var sn = node_info(c, id)
+            sn.borrow_array = true
+            sn.box_any = true
+            return expected
+        }
+        node_info(c, id).box_any = true
+        return expected
+    }
+    if expected.kind == TypeKind.Slice && t.kind == TypeKind.Array {
+        var elems = c.sema.elements.as_slice()
+        var te = elems[t.element_type]
+        var ee = elems[expected.element_type]
+        if expected.read_only {
+            te.read_only = ee.read_only
+        }
+        if same_type(c, te, ee) {
+            node_info(c, id).borrow_array = true
+            return expected
+        }
+    }
+    if expected.kind == TypeKind.Slice && t.kind == TypeKind.Slice && expected.read_only && !t.read_only {
+        var elems = c.sema.elements.as_slice()
+        var te = elems[t.element_type]
+        var ee = elems[expected.element_type]
+        te.read_only = ee.read_only
+        if same_type(c, te, ee) {
+            return expected
+        }
+    }
+    if expected.kind == TypeKind.Pointer && t.kind == TypeKind.Pointer && expected.read_only && !t.read_only {
+        var pts = c.sema.pointees.as_slice()
+        if same_type(c, pts[t.pointee], pts[expected.pointee]) {
+            return expected
+        }
+    }
+    if !is_enum(t) && !is_enum(expected) && can_widen_num(t.kind, expected.kind) {
+        node_info(c, id).promotion = expected.kind
+        return expected
+    }
+    return fail(c, id, "type mismatch")
+}
+fun is_writable_lvalue(c: *Checker, id: u32): bool {
+    var nodes = c.tree.nodes.as_slice()
+    var cur = id
+    for {
+        var base = NODE_NONE
+        var is_idx = false
+        var cont = false
+        match nodes[cur].data {
+            AstData.Member(m) => {
+                base = m.base
+                cont = true
+            }
+            AstData.Index(ix) => {
+                base = ix.base
+                is_idx = true
+                cont = true
+            }
+            else => {}
+        }
+        if !cont { break }
+        var bt = node_info(c, base).type_info
+        if bt.kind == TypeKind.Pointer {
+            return !bt.read_only
+        }
+        if is_idx && bt.kind == TypeKind.Slice {
+            return !bt.read_only
+        }
+        cur = base
+    }
+    match nodes[cur].data {
+        AstData.Unary(un) => {
+            if un.op == UnaryOp.Dereference {
+                return !node_info(c, un.operand).type_info.read_only
+            }
+            return false
+        }
+        AstData.Identifier(_) => {
+            var sn = node_info(c, cur)
+            return !sn.is_const && !sn.is_boolean_literal
+        }
+        else => return false
+    }
+}
+fun unify_param_ast(c: *Checker, param_ast: u32, actual: SemaType, fdecl: AstFunction, inferred: *Vec[SemaType]) {
+    if param_ast == NODE_NONE || actual.kind == TypeKind.Invalid {
+        return
+    }
+    var nodes = c.tree.nodes.as_slice()
+    var children = c.tree.children.as_slice()
+    match nodes[param_ast].data {
+        AstData.TypeName(nlen) => {
+            var name = node_span(c.tree, param_ast, nlen)
+            for var i: u32 = 0; i < fdecl.type_parameters.count; i += 1 {
+                var tp_id = children[fdecl.type_parameters.first + i]
+                if same_span(c.tree, name, node_ident_span(c.tree, tp_id)) {
+                    if inferred.data[i].kind == TypeKind.Invalid {
+                        inferred.data[i] = actual
+                    }
+                    return
+                }
+            }
+        }
+        AstData.Identifier(nlen) => {
+            var name = node_span(c.tree, param_ast, nlen)
+            for var i: u32 = 0; i < fdecl.type_parameters.count; i += 1 {
+                var tp_id = children[fdecl.type_parameters.first + i]
+                if same_span(c.tree, name, node_ident_span(c.tree, tp_id)) {
+                    if inferred.data[i].kind == TypeKind.Invalid {
+                        inferred.data[i] = actual
+                    }
+                    return
+                }
+            }
+        }
+        AstData.ConstType(inner) => unify_param_ast(c, inner, actual, fdecl, inferred)
+        AstData.PointerType(pt) => {
+            if actual.kind == TypeKind.Pointer {
+                var pts = c.sema.pointees.as_slice()
+                unify_param_ast(c, pt.pointee, pts[actual.pointee], fdecl, inferred)
+            }
+        }
+        AstData.ArrayType(at) => {
+            if at.count == NODE_NONE && actual.kind == TypeKind.Slice {
+                var elems = c.sema.elements.as_slice()
+                unify_param_ast(c, at.elem, elems[actual.element_type], fdecl, inferred)
+            } else if at.count != NODE_NONE && actual.kind == TypeKind.Array {
+                var elems = c.sema.elements.as_slice()
+                unify_param_ast(c, at.elem, elems[actual.element_type], fdecl, inferred)
+            }
+        }
+        AstData.GenericType(gr) => {
+            var base = children[gr.first]
+            if actual.kind == TypeKind.TaggedUnion {
+                var decl: u32 = ~0 as u32
+                var q: AstQualified
+                if find_qualified(c.tree, param_ast, &q) && q.kind == AstBindingKind.Enum && !q.inaccessible {
+                    decl = q.index
+                } else if find_qualified(c.tree, base, &q) && q.kind == AstBindingKind.Enum && !q.inaccessible {
+                    decl = q.index
+                } else {
+                    match nodes[base].data {
+                        AstData.Identifier(l) => decl = find_enum_idx(c, node_span(c.tree, base, l))
+                        AstData.TypeName(l) => decl = find_enum_idx(c, node_span(c.tree, base, l))
+                        else => {}
+                    }
+                }
+                var su = &c.sema.unions.data[actual.record]
+                if decl != (~0 as u32) && su.declaration == decl && (gr.count - 1) == (su.arguments.len as u32) {
+                    for var i: u32 = 0; i < (su.arguments.len as u32); i += 1 {
+                        unify_param_ast(c, children[gr.first + 1 + i], su.arguments.data[i], fdecl, inferred)
+                    }
+                }
+            } else if actual.kind == TypeKind.Struct {
+                var decl: u32 = ~0 as u32
+                var q: AstQualified
+                if find_qualified(c.tree, param_ast, &q) && q.kind == AstBindingKind.Struct && !q.inaccessible {
+                    decl = q.index
+                } else if find_qualified(c.tree, base, &q) && q.kind == AstBindingKind.Struct && !q.inaccessible {
+                    decl = q.index
+                } else {
+                    match nodes[base].data {
+                        AstData.Identifier(l) => decl = find_struct_idx(c, node_span(c.tree, base, l))
+                        AstData.TypeName(l) => decl = find_struct_idx(c, node_span(c.tree, base, l))
+                        else => {}
+                    }
+                }
+                var sr = &c.sema.records.data[actual.record]
+                if decl != (~0 as u32) && sr.declaration == decl && (gr.count - 1) == (sr.arguments.len as u32) {
+                    for var i: u32 = 0; i < (sr.arguments.len as u32); i += 1 {
+                        unify_param_ast(c, children[gr.first + 1 + i], sr.arguments.data[i], fdecl, inferred)
+                    }
+                }
+            }
+        }
+        else => {}
+    }
+}
+
+fun check_variadic_call_args(c: *Checker, args_first: u32, arg_count: u32, ptypes: []SemaType, param_offset: u32) {
+    var nodes = c.tree.nodes.as_slice()
+    var children = c.tree.children.as_slice()
+    var fixed = (len(ptypes) as u32) - 1 - param_offset
+    for var i: u32 = 0; i < fixed && !c.has_error; i += 1 {
+        check_value(c, children[args_first + i], ptypes[i + param_offset])
+    }
+    if c.has_error { return }
+    var var_slice_t = ptypes[len(ptypes) - 1]
+    if arg_count == fixed + 1 {
+        var tail_id = children[args_first + fixed]
+        match nodes[tail_id].data {
+            AstData.Unary(un) => {
+                if un.op == UnaryOp.Spread {
+                    check_value(c, un.operand, var_slice_t)
+                    if !c.has_error {
+                        node_info(c, tail_id).type_info = var_slice_t
+                    }
+                    return
+                }
+            }
+            else => {}
+        }
+    }
+    var var_elem_t = c.sema.elements.data[var_slice_t.element_type]
+    for var i: u32 = fixed; i < arg_count && !c.has_error; i += 1 {
+        check_value(c, children[args_first + i], var_elem_t)
+    }
+}
+
+fun infer_method_type_args(c: *Checker, call_id: u32, decl_idx: u32, struct_args: Vec[SemaType], out_args: *Vec[SemaType]): bool {
+    var nodes = c.tree.nodes.as_slice()
+    var children = c.tree.children.as_slice()
+    var cr = NodeRange { first: 0, count: 0 }
+    match nodes[call_id].data {
+        AstData.Call(r) => cr = r
+        else => return false
+    }
+    var fdecl = c.tree.functions.as_slice()[decl_idx]
+    if fdecl.parameters.count == 0 || (cr.count - 1) != (fdecl.parameters.count - 1) {
+        return false
+    }
+    var count = fdecl.type_parameters.count
+    out_args.init(c.arena, count as u64)
+    var inv = empty_type()
+    for var i: u32 = 0; i < count; i += 1 {
+        if (i as u64) < struct_args.len {
+            out_args.push(&struct_args.data[i])
+        } else {
+            out_args.push(&inv)
+        }
+    }
+    for var i: u32 = 0; i < fdecl.parameters.count - 1 && !c.has_error; i += 1 {
+        var arg_id = children[cr.first + 1 + i]
+        var arg_t = check_expr(c, arg_id, empty_type())
+        var param_id = children[fdecl.parameters.first + 1 + i]
+        var pt_id = NODE_NONE
+        match nodes[param_id].data {
+            AstData.Parameter(par) => pt_id = par.type_node
+            else => {}
+        }
+        unify_param_ast(c, pt_id, arg_t, fdecl, out_args)
+    }
+    if c.has_error {
+        return false
+    }
+    for var i: u32 = 0; i < count; i += 1 {
+        if out_args.data[i].kind == TypeKind.Invalid {
+            return false
+        }
+    }
+    return true
+}
+
+fun infer_function_type_args(c: *Checker, call_id: u32, decl_idx: u32, out_args: *Vec[SemaType]): bool {
+    var nodes = c.tree.nodes.as_slice()
+    var children = c.tree.children.as_slice()
+    var cr = NodeRange { first: 0, count: 0 }
+    match nodes[call_id].data {
+        AstData.Call(r) => cr = r
+        else => return false
+    }
+    var fdecl = c.tree.functions.as_slice()[decl_idx]
+    if cr.count - 1 != fdecl.parameters.count {
+        return false
+    }
+    var count = fdecl.type_parameters.count
+    out_args.init(c.arena, count as u64)
+    var inv = empty_type()
+    for var i: u32 = 0; i < count; i += 1 {
+        out_args.push(&inv)
+    }
+    for var i: u32 = 0; i < fdecl.parameters.count && !c.has_error; i += 1 {
+        var arg_id = children[cr.first + 1 + i]
+        var arg_t = check_expr(c, arg_id, empty_type())
+        var param_id = children[fdecl.parameters.first + i]
+        var pt_id = NODE_NONE
+        match nodes[param_id].data {
+            AstData.Parameter(par) => pt_id = par.type_node
+            else => {}
+        }
+        unify_param_ast(c, pt_id, arg_t, fdecl, out_args)
+    }
+    if c.has_error {
+        return false
+    }
+    for var i: u32 = 0; i < count; i += 1 {
+        if out_args.data[i].kind == TypeKind.Invalid {
+            return false
+        }
+    }
+    return true
+}
+
+fun is_literal_expr(tree: *Ast, id: u32): bool {
+    var nodes = tree.nodes.as_slice()
+    var cur = id
+    for cur != NODE_NONE {
+        match nodes[cur].data {
+            AstData.Integer(_) => return true
+            AstData.Float(_) => return true
+            AstData.Null => return true
+            AstData.Unary(un) => {
+                if un.op == UnaryOp.Positive || un.op == UnaryOp.Negate {
+                    cur = un.operand
+                } else {
+                    return false
+                }
+            }
+            else => return false
+        }
+    }
+    return false
+}
+
+fun make_fn_type(c: *Checker, fi: u32): SemaType {
+    var sf = &c.sema.functions.data[fi]
+    var sft = SemaFuncType {
+        params: Vec[SemaType] { arena: c.arena },
+        result: sf.result,
+    }
+    sft.params.init(c.arena, sf.param_types.len)
+    for var i: u64 = 0; i < sf.param_types.len; i += 1 {
+        sft.params.push(&sf.param_types.data[i])
+    }
+    var idx = c.sema.func_types.len as u32
+    c.sema.func_types.push(&sft)
+    var t = simple_type(TypeKind.Func)
+    t.record = idx
+    return t
+}
+
+fun check_indirect_call(c: *Checker, call_id: u32, callee_t: SemaType): SemaType {
+    if callee_t.kind != TypeKind.Func {
+        return fail(c, call_id, "expression is not callable")
+    }
+    var cr = NodeRange { first: 0, count: 0 }
+    match c.tree.nodes.as_slice()[call_id].data {
+        AstData.Call(r) => cr = r
+        else => {}
+    }
+    var children = c.tree.children.as_slice()
+    var ft = &c.sema.func_types.data[callee_t.record]
+    if cr.count - 1 != (ft.params.len as u32) {
+        return fail(c, call_id, "wrong number of function arguments")
+    }
+    for var i: u32 = 0; i < cr.count - 1 && !c.has_error; i += 1 {
+        check_value(c, children[cr.first + 1 + i], ft.params.data[i])
+    }
+    if !c.has_error {
+        var sn = node_info(c, call_id)
+        sn.is_indirect_call = true
+        sn.binding = callee_t.record
+    }
+    return ft.result
+}
+
+fun check_expr(c: *Checker, id: u32, expected: SemaType): SemaType {
+    if id == NODE_NONE || c.has_error {
+        return empty_type()
+    }
+    if c.recursion_depth >= 256 {
+        return fail(c, id, "expression nesting limit exceeded")
+    }
+    c.recursion_depth += 1
+
+    var nodes = c.tree.nodes.as_slice()
+    var node = nodes[id]
+    var res = empty_type()
+
+    match node.data {
+        AstData.Identifier(nlen) => {
+            var name = node_span(c.tree, id, nlen)
+            var text = span_bytes(c.tree, name)
+            if text == "true" || text == "false" {
+                var sn = node_info(c, id)
+                sn.is_boolean_literal = true
+                if text == "true" {
+                    sn.binding = 1
+                } else {
+                    sn.binding = 0
+                }
+                res = simple_type(TypeKind.Bool)
+            } else {
+                var li = find_local(c, name, 0)
+                if li >= 0 {
+                    var locals = c.locals.as_slice()
+                    var lv = locals[li]
+                    var sn = node_info(c, id)
+                    sn.binding = lv.slot
+                    sn.is_const = lv.is_const
+                    res = lv.type_info
+                } else {
+                    var ci = find_const_idx(c, name)
+                    if ci != (~0 as u32) {
+                        check_const_decl(c, ci)
+                        if !c.has_error {
+                            var consts = c.sema.constants.data
+                            var sn = node_info(c, id)
+                            sn.binding = ci
+                            sn.is_const = true
+                            res = consts[ci].type_info
+                        }
+                    } else {
+                        var fi = find_fn_idx(c, name)
+                        if fi != (~0 as u32) {
+                            var fdecl = c.tree.functions.as_slice()[fi]
+                            if fdecl.type_parameters.count > 0 {
+                                res = fail(c, id, "generic function cannot be used as a value")
+                            } else {
+                                var sn = node_info(c, id)
+                                sn.is_fn_ref = true
+                                sn.binding = fi
+                                res = make_fn_type(c, fi)
+                            }
+                        } else {
+                            res = fail(c, id, "unknown variable")
+                        }
+                    }
+                }
+            }
+        }
+        AstData.Integer(nlen) => {
+            var text = span_bytes(c.tree, node_span(c.tree, id, nlen))
+            var bits: u64 = 0
+            if !parse_int_literal(text, &bits) {
+                if text[0] == '\'' {
+                    res = fail(c, id, "invalid character literal")
+                } else {
+                    res = fail(c, id, "invalid integer literal")
+                }
+            } else {
+                var k = TypeKind.I32
+                if is_integer(expected.kind) && !is_enum(expected) {
+                    k = expected.kind
+                } else if bits > 2147483647 {
+                    k = TypeKind.I64
+                }
+                if !int_fits_type(bits, false, k) {
+                    res = fail(c, id, "integer literal out of range")
+                } else {
+                    res = simple_type(k)
+                }
+            }
+        }
+        AstData.Float(_) => {
+            if expected.kind == TypeKind.F32 {
+                res = simple_type(TypeKind.F32)
+            } else {
+                res = simple_type(TypeKind.F64)
+            }
+        }
+        AstData.String(nlen) => {
+            res = simple_type(TypeKind.Array)
+            res.element = TypeKind.U8
+            res.element_size = 1
+            res.element_type = add_element(c, simple_type(TypeKind.U8))
+            res.length = decoded_string_len(span_bytes(c.tree, node_span(c.tree, id, nlen)))
+        }
+        AstData.Null => {
+            if expected.kind == TypeKind.Pointer {
+                res = expected
+            } else {
+                res = simple_type(TypeKind.Null)
+            }
+        }
+        AstData.ArrayLiteral(ar) => {
+            if expected.kind == TypeKind.Array && ar.count != expected.length {
+                res = fail(c, id, "array initializer length mismatch")
+            } else {
+                var children = c.tree.children.as_slice()
+                var elem_exp = empty_type()
+                if expected.kind == TypeKind.Array || expected.kind == TypeKind.Slice {
+                    var elems = c.sema.elements.as_slice()
+                    elem_exp = elems[expected.element_type]
+                }
+                var elem_t = check_value(c, children[ar.first], elem_exp)
+                if !c.has_error {
+                    for var i: u32 = 1; i < ar.count && !c.has_error; i += 1 {
+                        check_value(c, children[ar.first + i], elem_t)
+                    }
+                    if !c.has_error {
+                        res = simple_type(TypeKind.Array)
+                        res.length = ar.count
+                        res.element = elem_t.kind
+                        res.element_type = add_element(c, elem_t)
+                        res.element_size = storage_size(elem_t)
+                        res.record = elem_t.record
+                        res.record_size = elem_t.record_size
+                        res.pointee = elem_t.pointee
+                        res.read_only = elem_t.read_only
+                    }
+                }
+            }
+        }
+        AstData.StructLiteral(sl) => {
+            var tid = sl.type_node
+            var inits = sl.fields
+            var children = c.tree.children.as_slice()
+            var si: u32 = ~0 as u32
+            var is_generic_t = false
+            match nodes[tid].data {
+                AstData.GenericType(_) => is_generic_t = true
+                else => {}
+            }
+            if is_generic_t {
+                var st = specialize_record(c, tid, false)
+                if !c.has_error { si = st.record }
+            } else {
+                var q: AstQualified
+                if find_qualified(c.tree, id, &q) && q.kind == AstBindingKind.Struct && !q.inaccessible {
+                    si = q.index
+                } else if find_qualified(c.tree, tid, &q) && q.kind == AstBindingKind.Struct && !q.inaccessible {
+                    si = q.index
+                } else {
+                    match nodes[tid].data {
+                        AstData.Identifier(tlen) => {
+                            var tspan = node_span(c.tree, tid, tlen)
+                            if span_bytes(c.tree, tspan) == "Self" && c.owner_struct != (~0 as u32) {
+                                si = resolve_self_type(c, tid, false).record
+                            } else {
+                                si = find_struct_idx(c, tspan)
+                            }
+                        }
+                        AstData.TypeName(tlen) => {
+                            var tspan = node_span(c.tree, tid, tlen)
+                            if span_bytes(c.tree, tspan) == "Self" && c.owner_struct != (~0 as u32) {
+                                si = resolve_self_type(c, tid, false).record
+                            } else {
+                                si = find_struct_idx(c, tspan)
+                            }
+                        }
+                        else => {}
+                    }
+                }
+            }
+            if si == (~0 as u32) {
+                if !c.has_error { res = fail(c, tid, "unknown struct type") }
+            } else {
+                resolve_struct_layout(c, si)
+                if !c.has_error {
+                    var recs = c.sema.records.data
+                    var sdecls = c.tree.structs.as_slice()
+                    var sdecl = sdecls[recs[si].declaration]
+                    for var i: u32 = 0; i < inits.count && !c.has_error; i += 1 {
+                        var init_id = children[inits.first + i]
+                        var fn_len: u32 = 0
+                        var fval_id = NODE_NONE
+                        match nodes[init_id].data {
+                            AstData.StructFieldInit(fi) => {
+                                fn_len = fi.name_length
+                                fval_id = fi.value
+                            }
+                            else => {}
+                        }
+                        var fname = node_span(c.tree, init_id, fn_len)
+                        for var prev: u32 = 0; prev < i; prev += 1 {
+                            var pid = children[inits.first + prev]
+                            if same_span(c.tree, fname, node_ident_span(c.tree, pid)) {
+                                fail(c, init_id, "duplicate struct field")
+                                break
+                            }
+                        }
+                        if c.has_error { break }
+                        var matched = false
+                        for var f: u32 = 0; f < sdecl.fields.count; f += 1 {
+                            var fid = children[sdecl.fields.first + f]
+                            if same_span(c.tree, fname, node_ident_span(c.tree, fid)) {
+                                var fields = (recs[si].fields).as_slice()
+                                var sn = node_info(c, init_id)
+                                sn.type_info = fields[f].type_info
+                                sn.binding = fields[f].binding
+                                check_value(c, fval_id, fields[f].type_info)
+                                matched = true
+                                break
+                            }
+                        }
+                        if !matched && !c.has_error {
+                            fail(c, init_id, "unknown struct field")
+                        }
+                    }
+                    if !c.has_error {
+                        res = simple_type(TypeKind.Struct)
+                        res.record = si
+                        res.record_size = recs[si].size
+                    }
+                }
+            }
+        }
+        AstData.Call(cr) => {
+            var children = c.tree.children.as_slice()
+            var callee = children[cr.first]
+            var app = NODE_NONE
+            match nodes[callee].data {
+                AstData.GenericCallee(gr) => {
+                    app = callee
+                    callee = children[gr.first]
+                }
+                else => {}
+            }
+            var q: AstQualified
+            var has_q = find_qualified(c.tree, id, &q) && q.kind == AstBindingKind.Function
+            var c_is_member = false
+            var c_mem_base = NODE_NONE
+            var c_mem_len: u32 = 0
+            var c_is_ident = false
+            var c_ident_len: u32 = 0
+            match nodes[callee].data {
+                AstData.Member(m) => {
+                    c_is_member = true
+                    c_mem_base = m.base
+                    c_mem_len = m.name_length
+                }
+                AstData.Identifier(il) => {
+                    c_is_ident = true
+                    c_ident_len = il
+                }
+                else => {}
+            }
+            var enum_ei = ~0 as u32
+            if !has_q && app == NODE_NONE && c_is_member {
+                enum_ei = find_enum_for_member(c, callee)
+            }
+            if enum_ei != (~0 as u32) {
+                var mname = node_span(c.tree, callee, c_mem_len)
+                var ut = resolve_enum_member_type(c, callee, enum_ei, c_mem_base, mname, expected, true)
+                if !c.has_error {
+                    if ut.kind != TypeKind.TaggedUnion {
+                        res = fail(c, id, "plain enum case cannot take arguments")
+                    } else {
+                        var v_idx = node_info(c, callee).binding
+                        var uv = &c.sema.unions.data[ut.record].variants.data[v_idx]
+                        if uv.fields.len == 0 {
+                            res = fail(c, id, "unit enum variant does not take arguments")
+                        } else if (cr.count - 1) != (uv.fields.len as u32) {
+                            res = fail(c, id, "wrong number of enum variant arguments")
+                        } else {
+                            for var i: u32 = 0; i < cr.count - 1 && !c.has_error; i += 1 {
+                                check_value(c, children[cr.first + 1 + i], uv.fields.data[i].type_info)
+                            }
+                            if !c.has_error {
+                                var sn = node_info(c, id)
+                                sn.is_enum_case = true
+                                sn.binding = v_idx
+                                sn.type_info = ut
+                                res = ut
+                            }
+                        }
+                    }
+                }
+            } else if !has_q && c_is_member {
+                var recv_id = c_mem_base
+                var recv_t = check_expr(c, recv_id, empty_type())
+                if !c.has_error {
+                    var base_t = recv_t
+                    if recv_t.kind == TypeKind.Pointer {
+                        base_t = c.sema.pointees.data[recv_t.pointee]
+                    }
+                    var mname = node_span(c.tree, callee, c_mem_len)
+                    var mbytes = span_bytes(c.tree, mname)
+                    if base_t.kind != TypeKind.Struct {
+                        if app == NODE_NONE && mbytes == "hash" && cr.count == 1 && supports_hash(c, base_t) {
+                            var sn = node_info(c, id)
+                            sn.builtin = SemaBuiltin.Hash
+                            res = simple_type(TypeKind.U64)
+                        } else if app == NODE_NONE && mbytes == "eq" && cr.count == 2 && supports_eq(c, base_t) {
+                            var arg_id = children[cr.first + 1]
+                            var arg_t = check_expr(c, arg_id, empty_type())
+                            if !c.has_error {
+                                if arg_t.kind != TypeKind.Pointer || !same_type(c, c.sema.pointees.data[arg_t.pointee], base_t) {
+                                    res = fail(c, arg_id, "eq expects pointer to matching type")
+                                } else {
+                                    var sn = node_info(c, id)
+                                    sn.builtin = SemaBuiltin.Eq
+                                    res = simple_type(TypeKind.Bool)
+                                }
+                            }
+                        } else {
+                            res = fail(c, callee, "method receiver must be a struct or pointer to struct")
+                        }
+                    } else {
+                        var sr = c.sema.records.data[base_t.record]
+                        var fi = find_method_idx(c, sr.declaration, mname)
+                        var is_default_trait = false
+                        if fi == (~0 as u32) {
+                            var def_tr: u32 = 0
+                            var def_mfn = find_default_trait_method(c, sr.declaration, mbytes, &def_tr)
+                            if def_mfn != (~0 as u32) {
+                                var tr = c.tree.traits.data[def_tr]
+                                if !tr.public && tr.module != c.module {
+                                    res = fail(c, callee, "method is private")
+                                } else if app != NODE_NONE {
+                                    res = fail(c, app, "method does not take type arguments")
+                                } else {
+                                    fi = instantiate_default_trait_method(c, base_t.record, def_mfn)
+                                    is_default_trait = true
+                                }
+                            } else if app == NODE_NONE && mbytes == "hash" && cr.count == 1 && supports_hash(c, base_t) {
+                                var sn = node_info(c, id)
+                                sn.builtin = SemaBuiltin.Hash
+                                res = simple_type(TypeKind.U64)
+                            } else if app == NODE_NONE && mbytes == "eq" && cr.count == 2 && supports_eq(c, base_t) {
+                                var arg_id = children[cr.first + 1]
+                                var arg_t = check_expr(c, arg_id, empty_type())
+                                if !c.has_error {
+                                    if arg_t.kind != TypeKind.Pointer || !same_type(c, c.sema.pointees.data[arg_t.pointee], base_t) {
+                                        res = fail(c, arg_id, "eq expects pointer to matching type")
+                                    } else {
+                                        var sn = node_info(c, id)
+                                        sn.builtin = SemaBuiltin.Eq
+                                        res = simple_type(TypeKind.Bool)
+                                    }
+                                }
+                            } else {
+                                var ct = check_expr(c, callee, empty_type())
+                                if !c.has_error && ct.kind == TypeKind.Func {
+                                    res = check_indirect_call(c, id, ct)
+                                } else if !c.has_error {
+                                    res = fail(c, callee, "unknown method")
+                                }
+                            }
+                        }
+                        if !c.has_error && fi != (~0 as u32) {
+                            var fdecls = c.tree.functions.as_slice()
+                            if !is_default_trait {
+                                if !fdecls[fi].public && fdecls[fi].module != c.module {
+                                    res = fail(c, callee, "method is private")
+                                } else {
+                                    if fdecls[fi].type_parameters.count > 0 {
+                                        if app == NODE_NONE {
+                                            if fdecls[fi].type_parameters.count == (sr.arguments.len as u32) {
+                                                var margs: Vec[SemaType]
+                                                margs.init(c.arena, sr.arguments.len)
+                                                for var ai: u64 = 0; ai < sr.arguments.len; ai += 1 {
+                                                    margs.push(&sr.arguments.data[ai])
+                                                }
+                                                fi = specialize_function_with_args(c, id, fi, margs)
+                                            } else {
+                                                var inferred_args: Vec[SemaType]
+                                                if infer_method_type_args(c, id, fi, sr.arguments, &inferred_args) {
+                                                    fi = specialize_function_with_args(c, id, fi, inferred_args)
+                                                } else if !c.has_error {
+                                                    res = fail(c, callee, "generic method requires explicit type arguments")
+                                                }
+                                            }
+                                        } else {
+                                            fi = specialize_function(c, app, fi)
+                                        }
+                                    } else if app != NODE_NONE {
+                                        res = fail(c, app, "method does not take type arguments")
+                                    }
+                                }
+                            }
+                            if !c.has_error && fi != (~0 as u32) {
+                                    var fns = c.sema.functions.data
+                                    var sf = &fns[fi]
+                                    var is_var = fdecls[sf.declaration].is_variadic
+                                    if sf.param_types.len == 0 {
+                                        res = fail(c, callee, "method must declare a receiver parameter")
+                                    } else if (!is_var && cr.count != (sf.param_types.len as u32)) || (is_var && cr.count + 1 < (sf.param_types.len as u32)) {
+                                        c.err.note_offset = fdecls[sf.declaration].name.offset
+                                        c.err.note_message = "function defined here"
+                                        res = fail(c, id, "wrong number of function arguments")
+                                    } else {
+                                        var ptypes = sf.param_types.as_slice()
+                                        var self_t = ptypes[0]
+                                        var mcall: u8 = 0
+                                        if self_t.kind == TypeKind.Pointer {
+                                            var pt = c.sema.pointees.data[self_t.pointee]
+                                            if recv_t.kind == TypeKind.Pointer {
+                                                if !same_type(c, base_t, pt) {
+                                                    res = fail(c, recv_id, "method receiver type mismatch")
+                                                } else if !self_t.read_only && recv_t.read_only {
+                                                    res = fail(c, recv_id, "cannot call mutating method on const pointer")
+                                                } else {
+                                                    mcall = 1
+                                                }
+                                            } else {
+                                                if !same_type(c, recv_t, pt) {
+                                                    res = fail(c, recv_id, "method receiver type mismatch")
+                                                } else if !self_t.read_only && !is_writable_lvalue(c, recv_id) {
+                                                    res = fail(c, recv_id, "cannot call mutating method on immutable value")
+                                                } else {
+                                                    mcall = 2
+                                                }
+                                            }
+                                        } else {
+                                            if recv_t.kind == TypeKind.Pointer {
+                                                if !same_type(c, base_t, self_t) {
+                                                    res = fail(c, recv_id, "method receiver type mismatch")
+                                                } else {
+                                                    mcall = 1
+                                                }
+                                            } else if !same_type(c, recv_t, self_t) {
+                                                res = fail(c, recv_id, "method receiver type mismatch")
+                                            } else {
+                                                mcall = 1
+                                            }
+                                        }
+                                        if !c.has_error {
+                                            if is_var {
+                                                check_variadic_call_args(c, cr.first + 1, cr.count - 1, ptypes, 1)
+                                            } else {
+                                                for var i: u32 = 0; i < cr.count - 1 && !c.has_error; i += 1 {
+                                                    check_value(c, children[cr.first + 1 + i], ptypes[i + 1])
+                                                }
+                                            }
+                                            if !c.has_error {
+                                                var sn = node_info(c, id)
+                                                sn.binding = fi
+                                                sn.method_call = mcall
+                                                res = sf.result
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+            } else if !has_q && !c_is_ident {
+                var ct = check_expr(c, callee, empty_type())
+                if !c.has_error {
+                    res = check_indirect_call(c, id, ct)
+                }
+            } else if !has_q && app == NODE_NONE && find_local(c, node_span(c.tree, callee, c_ident_len), 0) >= 0 {
+                var ct = check_expr(c, callee, empty_type())
+                if !c.has_error {
+                    res = check_indirect_call(c, id, ct)
+                }
+            } else {
+                var is_builtin = false
+                if !has_q && app == NODE_NONE {
+                    var cname = node_span(c.tree, callee, c_ident_len)
+                    var text = span_bytes(c.tree, cname)
+                    if text == "len" || text == "data" || text == "size_of" || (text == "fail" && find_fn_idx(c, cname) == (~0 as u32)) {
+                        is_builtin = true
+                        if cr.count != 2 {
+                            res = fail(c, id, "builtin expects 1 argument")
+                        } else if text == "fail" {
+                            var arg = children[cr.first + 1]
+                            var msg_t = simple_type(TypeKind.Slice)
+                            msg_t.element = TypeKind.U8
+                            msg_t.element_type = add_element(c, simple_type(TypeKind.U8))
+                            msg_t.element_size = 1
+                            msg_t.read_only = true
+                            check_value(c, arg, msg_t)
+                            if !c.has_error {
+                                var sn = node_info(c, id)
+                                sn.builtin = SemaBuiltin.Fail
+                                res = simple_type(TypeKind.Error)
+                            }
+                        } else {
+                            var arg = children[cr.first + 1]
+                            var at = check_expr(c, arg, empty_type())
+                            if !c.has_error {
+                                var sn = node_info(c, id)
+                                if text == "len" {
+                                    if at.kind != TypeKind.Array && at.kind != TypeKind.Slice {
+                                        res = fail(c, arg, "len requires an array or slice")
+                                    } else {
+                                        sn.builtin = SemaBuiltin.Len
+                                        res = simple_type(TypeKind.I64)
+                                    }
+                                } else if text == "data" {
+                                    if at.kind != TypeKind.Array && at.kind != TypeKind.Slice {
+                                        res = fail(c, arg, "data requires an array or slice")
+                                    } else {
+                                        sn.builtin = SemaBuiltin.Data
+                                        var elems = c.sema.elements.as_slice()
+                                        res = simple_type(TypeKind.Pointer)
+                                        res.pointee = add_pointee(c, elems[at.element_type])
+                                        if at.kind == TypeKind.Slice {
+                                            res.read_only = at.read_only
+                                        } else {
+                                            res.read_only = !is_writable_lvalue(c, arg)
+                                        }
+                                    }
+                                } else {
+                                    sn.builtin = SemaBuiltin.SizeOf
+                                    sn.binding = storage_size(at)
+                                    res = simple_type(TypeKind.U64)
+                                }
+                            }
+                        }
+                    }
+                }
+                if !is_builtin {
+                    var fi: u32 = ~0 as u32
+                    if has_q {
+                        fi = q.index
+                    } else {
+                        fi = find_fn_idx(c, node_span(c.tree, callee, c_ident_len))
+                    }
+                    if fi == (~0 as u32) {
+                        res = fail(c, callee, "unknown function")
+                    } else {
+                        var fdecls = c.tree.functions.as_slice()
+                        if fdecls[fi].type_parameters.count > 0 {
+                            if app == NODE_NONE {
+                                var inferred_args: Vec[SemaType]
+                                if infer_function_type_args(c, id, fi, &inferred_args) {
+                                    fi = specialize_function_with_args(c, id, fi, inferred_args)
+                                } else if !c.has_error {
+                                    res = fail(c, callee, "generic function requires explicit type arguments")
+                                }
+                            } else {
+                                fi = specialize_function(c, app, fi)
+                            }
+                        } else if app != NODE_NONE {
+                            res = fail(c, app, "function does not take type arguments")
+                        }
+                        if !c.has_error && fi != (~0 as u32) {
+                            var fns = c.sema.functions.data
+                            var sf = &fns[fi]
+                            var is_var = fdecls[sf.declaration].is_variadic
+                            if (!is_var && cr.count - 1 != (sf.param_types.len as u32)) || (is_var && cr.count < (sf.param_types.len as u32)) {
+                                c.err.note_offset = fdecls[sf.declaration].name.offset
+                                c.err.note_message = "function defined here"
+                                res = fail(c, id, "wrong number of function arguments")
+                            } else {
+                                var ptypes = sf.param_types.as_slice()
+                                if is_var {
+                                    check_variadic_call_args(c, cr.first + 1, cr.count - 1, ptypes, 0)
+                                } else {
+                                    for var i: u32 = 0; i < cr.count - 1 && !c.has_error; i += 1 {
+                                        check_value(c, children[cr.first + 1 + i], ptypes[i])
+                                    }
+                                }
+                                if !c.has_error {
+                                    var sn = node_info(c, id)
+                                    sn.binding = fi
+                                    res = sf.result
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        AstData.Index(ix) => {
+            var base_id = ix.base
+            var idx_id = ix.idx
+            var bt = check_expr(c, base_id, empty_type())
+            if !c.has_error {
+                var it = check_expr(c, idx_id, empty_type())
+                if !c.has_error && !is_integer(it.kind) {
+                    res = fail(c, idx_id, "index must be an integer")
+                } else if !c.has_error {
+                    if bt.kind == TypeKind.Array || bt.kind == TypeKind.Slice {
+                        var elems = c.sema.elements.as_slice()
+                        res = complete_type(c, elems[bt.element_type])
+                    } else if bt.kind == TypeKind.Pointer {
+                        var pts = c.sema.pointees.as_slice()
+                        res = complete_type(c, pts[bt.pointee])
+                    } else {
+                        res = fail(c, base_id, "indexing requires an array, slice, or pointer")
+                    }
+                }
+            }
+        }
+        AstData.Slice(sl) => {
+            var base_id = sl.base
+            var range_id = sl.range
+            var bt = check_expr(c, base_id, empty_type())
+            if !c.has_error {
+                var rstart = NODE_NONE
+                var rend = NODE_NONE
+                match nodes[range_id].data {
+                    AstData.SliceRange(sr) => {
+                        rstart = sr.start
+                        rend = sr.end
+                    }
+                    else => {}
+                }
+                var st = check_expr(c, rstart, empty_type())
+                var et = check_expr(c, rend, empty_type())
+                if !c.has_error && (!is_integer(st.kind) || !is_integer(et.kind)) {
+                    res = fail(c, range_id, "slice bounds must be integers")
+                } else if !c.has_error {
+                    var elem = empty_type()
+                    if bt.kind == TypeKind.Array || bt.kind == TypeKind.Slice {
+                        var elems = c.sema.elements.as_slice()
+                        elem = complete_type(c, elems[bt.element_type])
+                    } else if bt.kind == TypeKind.Pointer {
+                        var pts = c.sema.pointees.as_slice()
+                        elem = complete_type(c, pts[bt.pointee])
+                    } else {
+                        return fail(c, base_id, "slicing requires an array, slice, or pointer")
+                    }
+                    res = simple_type(TypeKind.Slice)
+                    res.element = elem.kind
+                    res.element_type = add_element(c, elem)
+                    res.element_size = storage_size(elem)
+                    res.record = elem.record
+                    res.record_size = elem.record_size
+                    res.pointee = elem.pointee
+                    if bt.kind == TypeKind.Array {
+                        res.read_only = !is_writable_lvalue(c, base_id)
+                    } else if bt.kind == TypeKind.Slice {
+                        res.read_only = bt.read_only
+                    } else {
+                        res.read_only = elem.read_only || bt.read_only
+                    }
+                }
+            }
+        }
+        AstData.Member(m) => {
+            var base_id = m.base
+            var mlen = m.name_length
+            var mname = node_span(c.tree, id, mlen)
+            var q: AstQualified
+            var handled = false
+            if find_qualified(c.tree, id, &q) {
+                if q.kind == AstBindingKind.Const && !q.inaccessible {
+                    check_const_decl(c, q.index)
+                    if !c.has_error {
+                        var consts = c.sema.constants.data
+                        var sn = node_info(c, id)
+                        sn.binding = q.index
+                        sn.is_const = true
+                        res = consts[q.index].type_info
+                    }
+                    handled = true
+                } else if q.kind == AstBindingKind.Enum && !q.inaccessible {
+                    handled = true
+                    res = resolve_enum_member_type(c, id, q.index, base_id, mname, expected, false)
+                }
+            }
+            if !handled {
+                var ei = find_enum_for_member(c, id)
+                if ei != (~0 as u32) {
+                    handled = true
+                    res = resolve_enum_member_type(c, id, ei, base_id, mname, expected, false)
+                }
+            }
+            if !handled {
+                var bt = check_expr(c, base_id, empty_type())
+                if !c.has_error {
+                    if bt.kind == TypeKind.Pointer {
+                        var pts = c.sema.pointees.as_slice()
+                        bt = pts[bt.pointee]
+                    }
+                    if bt.kind == TypeKind.Any {
+                        var sn = node_info(c, id)
+                        if span_bytes(c.tree, mname) == "ptr" {
+                            res = simple_type(TypeKind.Pointer)
+                            res.pointee = add_pointee(c, simple_type(TypeKind.U8))
+                            res.read_only = true
+                            sn.binding = 0
+                        } else if span_bytes(c.tree, mname) == "tag" {
+                            res = simple_type(TypeKind.U64)
+                            sn.binding = 8
+                        } else {
+                            res = fail(c, id, "unknown field on any")
+                        }
+                    } else if bt.kind != TypeKind.Struct {
+                        res = fail(c, id, "member access requires a struct value")
+                    } else {
+                        resolve_struct_layout(c, bt.record)
+                        if !c.has_error {
+                            var recs = c.sema.records.data
+                            var sdecls = c.tree.structs.as_slice()
+                            var sdecl = sdecls[recs[bt.record].declaration]
+                            var children = c.tree.children.as_slice()
+                            var found = false
+                            for var i: u32 = 0; i < sdecl.fields.count; i += 1 {
+                                var fid = children[sdecl.fields.first + i]
+                                if same_span(c.tree, mname, node_ident_span(c.tree, fid)) {
+                                    var fields = (recs[bt.record].fields).as_slice()
+                                    var sn = node_info(c, id)
+                                    sn.binding = fields[i].binding
+                                    res = fields[i].type_info
+                                    found = true
+                                    break
+                                }
+                            }
+                            if !found {
+                                res = fail(c, id, "unknown struct field")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        AstData.OrElse(oeh) => {
+            var rt = check_expr(c, oeh.expr, empty_type())
+            if !c.has_error {
+                if rt.kind != TypeKind.Result {
+                    res = fail(c, oeh.expr, "'or' requires a !T result expression")
+                } else {
+                    var inner_t = c.sema.elements.data[rt.element_type]
+                    if !oeh.is_block {
+                        check_value(c, oeh.handler, inner_t)
+                    } else {
+                        var saved_locals = c.locals.len
+                        c.scope_depth += 1
+                        if oeh.err_name.length > 0 {
+                            var eslot = c.slot_count
+                            c.slot_count += 1
+                            var msg_t = simple_type(TypeKind.Slice)
+                            msg_t.element = TypeKind.U8
+                            msg_t.element_type = add_element(c, simple_type(TypeKind.U8))
+                            msg_t.element_size = 1
+                            msg_t.read_only = true
+                            var elv = LocalVar {
+                                name: oeh.err_name,
+                                slot: eslot,
+                                type_info: msg_t,
+                                is_const: false,
+                                const_idx: 0,
+                                depth: c.scope_depth,
+                            }
+                            c.locals.push(&elv)
+                            node_info(c, id).binding = eslot
+                        }
+                        var bf = check_block(c, oeh.handler)
+                        c.scope_depth -= 1
+                        c.locals.len = saved_locals
+                        if !c.has_error && inner_t.kind != TypeKind.Void && bf {
+                            fail(c, oeh.handler, "'or' block must return or diverge when expression yields a value")
+                        }
+                    }
+                    if !c.has_error {
+                        res = inner_t
+                    }
+                }
+            }
+        }
+        AstData.Cast(ca) => {
+            var expr_id = ca.expr
+            var type_id = ca.target_type
+            var dst = resolve_type(c, type_id)
+            if !c.has_error {
+                var hint = empty_type()
+                match nodes[expr_id].data {
+                    AstData.Integer(_) => hint = simple_type(TypeKind.U64)
+                    AstData.Null => {
+                        if dst.kind == TypeKind.Pointer { hint = dst }
+                    }
+                    else => {}
+                }
+                var src_t = check_expr(c, expr_id, hint)
+                if !c.has_error {
+                    if src_t.kind == TypeKind.Null && dst.kind != TypeKind.Pointer {
+                        res = fail(c, id, "null requires a pointer type")
+                    } else {
+                        res = dst
+                    }
+                }
+            }
+        }
+        AstData.Unary(un) => {
+            var uop = un.op
+            var op_id = un.operand
+            if uop == UnaryOp.Try {
+                var rt = check_expr(c, op_id, empty_type())
+                if !c.has_error {
+                    if rt.kind != TypeKind.Result {
+                        res = fail(c, op_id, "? requires a !T result expression")
+                    } else if c.current_return.kind != TypeKind.Result {
+                        res = fail(c, id, "? can only be used in a function returning !T")
+                    } else {
+                        res = c.sema.elements.data[rt.element_type]
+                    }
+                }
+            } else if uop == UnaryOp.AddressOf {
+                var op = check_expr(c, op_id, empty_type())
+                if !c.has_error {
+                    res = simple_type(TypeKind.Pointer)
+                    res.pointee = add_pointee(c, op)
+                    res.read_only = !is_writable_lvalue(c, op_id)
+                }
+            } else if uop == UnaryOp.Dereference {
+                var op = check_expr(c, op_id, empty_type())
+                if !c.has_error {
+                    if op.kind != TypeKind.Pointer {
+                        res = fail(c, id, "dereference requires a pointer")
+                    } else {
+                        var pts = c.sema.pointees.as_slice()
+                        res = complete_type(c, pts[op.pointee])
+                    }
+                }
+            } else if uop == UnaryOp.Negate {
+                var is_int = false
+                var int_len: u32 = 0
+                match nodes[op_id].data {
+                    AstData.Integer(l) => {
+                        is_int = true
+                        int_len = l
+                    }
+                    else => {}
+                }
+                if is_int {
+                    var text = span_bytes(c.tree, node_span(c.tree, op_id, int_len))
+                    var bits: u64 = 0
+                    if !parse_int_literal(text, &bits) {
+                        if text[0] == '\'' {
+                            res = fail(c, op_id, "invalid character literal")
+                        } else {
+                            res = fail(c, op_id, "invalid integer literal")
+                        }
+                    } else {
+                        var k = TypeKind.I32
+                        if is_integer(expected.kind) && !is_enum(expected) {
+                            k = expected.kind
+                        } else if bits > 2147483648 {
+                            k = TypeKind.I64
+                        }
+                        if !int_fits_type(bits, true, k) {
+                            res = fail(c, op_id, "integer literal out of range")
+                        } else {
+                            var nt = simple_type(k)
+                            node_info(c, op_id).type_info = nt
+                            res = nt
+                        }
+                    }
+                } else {
+                    var op = check_expr(c, op_id, expected)
+                    if !c.has_error && !is_numeric(op.kind) {
+                        res = fail(c, id, "unary sign requires a numeric operand")
+                    } else if !c.has_error {
+                        res = op
+                    }
+                }
+            } else if uop == UnaryOp.Positive {
+                var op = check_expr(c, op_id, expected)
+                if !c.has_error && !is_numeric(op.kind) {
+                    res = fail(c, id, "unary sign requires a numeric operand")
+                } else if !c.has_error {
+                    res = op
+                }
+            } else if uop == UnaryOp.LogicalNot {
+                check_value(c, op_id, simple_type(TypeKind.Bool))
+                res = simple_type(TypeKind.Bool)
+            } else if uop == UnaryOp.BitNot {
+                var op = check_expr(c, op_id, expected)
+                if !c.has_error && !is_integer(op.kind) {
+                    res = fail(c, id, "bitwise not requires an integer operand")
+                } else if !c.has_error {
+                    res = op
+                }
+            } else {
+                res = fail(c, id, "unsupported unary operator")
+            }
+        }
+        AstData.Binary(bin) => {
+            var bop = bin.op
+            var lhs_id = bin.left
+            var rhs_id = bin.right
+            if bop == BinaryOp.LogicalAnd || bop == BinaryOp.LogicalOr {
+                check_value(c, lhs_id, simple_type(TypeKind.Bool))
+                check_value(c, rhs_id, simple_type(TypeKind.Bool))
+                res = simple_type(TypeKind.Bool)
+            } else if (bop as u8) >= (BinaryOp.Assign as u8) && (bop as u8) <= (BinaryOp.AssignShiftRight as u8) {
+                var is_discard = false
+                if bop == BinaryOp.Assign {
+                    match nodes[lhs_id].data {
+                        AstData.Identifier(l) => {
+                            if span_bytes(c.tree, node_span(c.tree, lhs_id, l)) == "_" {
+                                is_discard = true
+                            }
+                        }
+                        else => {}
+                    }
+                }
+                if is_discard {
+                    var rt = check_expr(c, rhs_id, empty_type())
+                    if !c.has_error && rt.kind == TypeKind.Null {
+                        res = fail(c, rhs_id, "cannot infer type from null")
+                    } else if !c.has_error {
+                        node_info(c, lhs_id).binding = ~0 as u32
+                        node_info(c, lhs_id).type_info = rt
+                        res = rt
+                    }
+                } else {
+                    var lt = check_expr(c, lhs_id, empty_type())
+                    if !c.has_error {
+                        if !is_writable_lvalue(c, lhs_id) {
+                            var is_ro_ptr = false
+                            match nodes[lhs_id].data {
+                                AstData.Unary(un) => {
+                                    if un.op == UnaryOp.Dereference { is_ro_ptr = true }
+                                }
+                                AstData.Index(ix) => {
+                                    if node_info(c, ix.base).type_info.kind == TypeKind.Pointer { is_ro_ptr = true }
+                                }
+                                else => {}
+                            }
+                            if is_ro_ptr {
+                                res = fail(c, lhs_id, "cannot write through a read-only pointer")
+                            } else {
+                                res = fail(c, lhs_id, "cannot assign to non-writable target")
+                            }
+                        } else {
+                            check_value(c, rhs_id, lt)
+                            res = lt
+                        }
+                    }
+                }
+            } else if (bop as u8) >= (BinaryOp.Equal as u8) && (bop as u8) <= (BinaryOp.GreaterEqual as u8) {
+                var lt: SemaType
+                var rt: SemaType
+                if is_literal_expr(c.tree, lhs_id) && !is_literal_expr(c.tree, rhs_id) {
+                    rt = check_expr(c, rhs_id, empty_type())
+                    lt = check_expr(c, lhs_id, rt)
+                } else {
+                    lt = check_expr(c, lhs_id, empty_type())
+                    rt = check_expr(c, rhs_id, lt)
+                }
+                if !c.has_error {
+                    if is_numeric(lt.kind) && is_numeric(rt.kind) && !is_enum(lt) && !is_enum(rt) {
+                        var cm = common_numeric_type(lt.kind, rt.kind)
+                        if cm == TypeKind.Invalid {
+                            res = fail(c, id, "incompatible comparison operands")
+                        } else {
+                            if lt.kind != cm { node_info(c, lhs_id).promotion = cm }
+                            if rt.kind != cm { node_info(c, rhs_id).promotion = cm }
+                            res = simple_type(TypeKind.Bool)
+                        }
+                    } else if (is_byte_slice(lt) && is_byte_slice(rt)) && (bop == BinaryOp.Equal || bop == BinaryOp.NotEqual) {
+                        node_info(c, id).method_call = 1
+                        res = simple_type(TypeKind.Bool)
+                    } else if is_byte_slice(lt) && rt.kind == TypeKind.Array && rt.element == TypeKind.U8 && (bop == BinaryOp.Equal || bop == BinaryOp.NotEqual) {
+                        node_info(c, rhs_id).borrow_array = true
+                        node_info(c, id).method_call = 1
+                        res = simple_type(TypeKind.Bool)
+                    } else if is_byte_slice(rt) && lt.kind == TypeKind.Array && lt.element == TypeKind.U8 && (bop == BinaryOp.Equal || bop == BinaryOp.NotEqual) {
+                        node_info(c, lhs_id).borrow_array = true
+                        node_info(c, id).method_call = 1
+                        res = simple_type(TypeKind.Bool)
+                    } else if lt.kind != TypeKind.Null && same_type(c, lt, rt) {
+                        if lt.kind == TypeKind.Struct || lt.kind == TypeKind.TaggedUnion {
+                            if bop != BinaryOp.Equal && bop != BinaryOp.NotEqual {
+                                res = fail(c, id, "ordered comparison not supported for struct or tagged union")
+                            } else if !supports_eq(c, lt) {
+                                res = fail(c, id, "type does not implement Eq")
+                            } else {
+                                var eq_fi = find_user_eq_method(c, lt)
+                                if eq_fi != (~0 as u32) {
+                                    node_info(c, id).method_call = 2
+                                    node_info(c, id).binding = eq_fi
+                                } else {
+                                    node_info(c, id).method_call = 1
+                                }
+                                res = simple_type(TypeKind.Bool)
+                            }
+                        } else {
+                            res = simple_type(TypeKind.Bool)
+                        }
+                    } else {
+                        res = fail(c, id, "incompatible comparison operands")
+                    }
+                }
+            } else if bop == BinaryOp.ShiftLeft || bop == BinaryOp.ShiftRight {
+                var lt = check_expr(c, lhs_id, expected)
+                var r_hint = empty_type()
+                if is_literal_expr(c.tree, rhs_id) { r_hint = lt }
+                var rt = check_expr(c, rhs_id, r_hint)
+                if !c.has_error && (!is_integer(lt.kind) || !is_integer(rt.kind)) {
+                    res = fail(c, id, "shift requires integer operands")
+                } else if !c.has_error {
+                    res = lt
+                }
+            } else {
+                var lt: SemaType
+                var rt: SemaType
+                if is_literal_expr(c.tree, lhs_id) && !is_literal_expr(c.tree, rhs_id) {
+                    rt = check_expr(c, rhs_id, expected)
+                    lt = check_expr(c, lhs_id, rt)
+                } else {
+                    lt = check_expr(c, lhs_id, expected)
+                    rt = check_expr(c, rhs_id, lt)
+                }
+                if !c.has_error {
+                    if !is_numeric(lt.kind) || !is_numeric(rt.kind) || is_enum(lt) || is_enum(rt) {
+                        res = fail(c, id, "incompatible binary operands")
+                    } else {
+                        var cm = common_numeric_type(lt.kind, rt.kind)
+                        if cm == TypeKind.Invalid {
+                            res = fail(c, id, "incompatible binary operands")
+                        } else {
+                            if lt.kind != cm { node_info(c, lhs_id).promotion = cm }
+                            if rt.kind != cm { node_info(c, rhs_id).promotion = cm }
+                            res = simple_type(cm)
+                        }
+                    }
+                }
+            }
+        }
+        else => res = fail(c, id, "unsupported expression")
+    }
+
+    c.recursion_depth -= 1
+    if !c.has_error {
+        set_node_type(c, id, res)
+    }
+    return res
+}
+
+fun check_statement(c: *Checker, id: u32): bool {
+    if id == NODE_NONE || c.has_error {
+        return true
+    }
+    var nodes = c.tree.nodes.as_slice()
+    var node = nodes[id]
+    var falls = true
+    match node.data {
+        AstData.Block(_) => falls = check_block(c, id)
+        AstData.Defer(stmt_id) => {
+            var saved_in_defer = c.in_defer
+            var saved_loop_base = c.defer_loop_base
+            c.in_defer = true
+            c.defer_loop_base = c.loops.len
+            check_statement(c, stmt_id)
+            c.in_defer = saved_in_defer
+            c.defer_loop_base = saved_loop_base
+            falls = true
+        }
+        AstData.Return(val_id) => {
+            if c.in_defer {
+                fail(c, id, "cannot return from defer")
+            }
+            if val_id == NODE_NONE {
+                if c.current_return.kind == TypeKind.Result {
+                    var inner = c.sema.elements.data[c.current_return.element_type]
+                    if inner.kind != TypeKind.Void {
+                        fail(c, id, "non-void function must return a value")
+                    }
+                } else if c.current_return.kind != TypeKind.Void {
+                    fail(c, id, "non-void function must return a value")
+                }
+            } else {
+                if c.current_return.kind == TypeKind.Void {
+                    fail(c, id, "void function cannot return a value")
+                } else {
+                    check_value(c, val_id, c.current_return)
+                }
+            }
+            falls = false
+        }
+        AstData.Break(lbl_id) => {
+            if c.loops.len == 0 {
+                fail(c, id, "break must be inside a loop")
+            } else {
+                var target = (c.loops.len - 1) as i64
+                if lbl_id != NODE_NONE {
+                    var lbl = node_ident_span(c.tree, lbl_id)
+                    var loops = c.loops.as_slice()
+                    target = -1
+                    var k = len(loops) - 1
+                    for k >= 0 {
+                        if loops[k].label.length > 0 && same_span(c.tree, loops[k].label, lbl) {
+                            target = k
+                            break
+                        }
+                        k -= 1
+                    }
+                    if target < 0 {
+                        fail(c, lbl_id, "unknown loop label")
+                        target = 0
+                    }
+                }
+                if c.in_defer && (target as u64) < c.defer_loop_base {
+                    fail(c, id, "cannot break or continue out of defer")
+                }
+                node_info(c, id).binding = target as u32
+                var lptr = c.loops.data
+                lptr[target].has_break = true
+            }
+            falls = false
+        }
+        AstData.Continue(lbl_id) => {
+            if c.loops.len == 0 {
+                fail(c, id, "continue must be inside a loop")
+            } else {
+                var target = (c.loops.len - 1) as i64
+                if lbl_id != NODE_NONE {
+                    var lbl = node_ident_span(c.tree, lbl_id)
+                    var loops = c.loops.as_slice()
+                    target = -1
+                    var k = len(loops) - 1
+                    for k >= 0 {
+                        if loops[k].label.length > 0 && same_span(c.tree, loops[k].label, lbl) {
+                            target = k
+                            break
+                        }
+                        k -= 1
+                    }
+                    if target < 0 {
+                        fail(c, lbl_id, "unknown loop label")
+                        target = 0
+                    }
+                }
+                if c.in_defer && (target as u64) < c.defer_loop_base {
+                    fail(c, id, "cannot break or continue out of defer")
+                }
+                node_info(c, id).binding = target as u32
+            }
+            falls = false
+        }
+        AstData.Var(v) => {
+            var name = node_span(c.tree, id, v.name_length)
+            if find_local(c, name, c.scope_depth) >= 0 {
+                fail(c, id, "duplicate local variable")
+                return true
+            }
+            var vt = empty_type()
+            if v.type_node != NODE_NONE {
+                vt = resolve_type(c, v.type_node)
+                if c.has_error { return true }
+                if v.initializer != NODE_NONE {
+                    check_value(c, v.initializer, vt)
+                }
+            } else {
+                vt = check_expr(c, v.initializer, empty_type())
+                if !c.has_error && vt.kind == TypeKind.Null {
+                    fail(c, v.initializer, "cannot infer type from null")
+                }
+            }
+            if c.has_error { return true }
+            var sn = node_info(c, id)
+            if span_bytes(c.tree, name) == "_" {
+                sn.binding = ~0 as u32
+                sn.type_info = vt
+            } else {
+                var slot = c.slot_count
+                c.slot_count += 1
+                var lv = LocalVar {
+                    name: name,
+                    slot: slot,
+                    type_info: vt,
+                    is_const: false,
+                    const_idx: 0,
+                    depth: c.scope_depth,
+                }
+                c.locals.push(&lv)
+                sn.binding = slot
+                sn.type_info = vt
+            }
+            falls = true
+        }
+        AstData.Const(idx) => {
+            check_const_decl(c, idx)
+            if c.has_error { return true }
+            var decls = c.tree.consts.as_slice()
+            var consts = c.sema.constants.data
+            var lv = LocalVar {
+                name: decls[idx].name,
+                slot: idx,
+                type_info: consts[idx].type_info,
+                is_const: true,
+                const_idx: idx,
+                depth: c.scope_depth,
+            }
+            c.locals.push(&lv)
+            falls = true
+        }
+        AstData.If(ifn) => {
+            check_value(c, ifn.condition, simple_type(TypeKind.Bool))
+            var then_falls = check_block(c, ifn.then_branch)
+            if ifn.else_branch == NODE_NONE {
+                falls = true
+            } else {
+                var else_falls = check_statement(c, ifn.else_branch)
+                falls = then_falls || else_falls
+            }
+        }
+        AstData.MatchType(mr) => {
+            var children = c.tree.children.as_slice()
+            var st = resolve_type(c, children[mr.first])
+            var matched_arm: u32 = ~0 as u32
+            var matched_body: u32 = NODE_NONE
+            for var i: u32 = 1; i < mr.count && !c.has_error; i += 1 {
+                var arm_id = children[mr.first + i]
+                var ar = NodeRange { first: 0, count: 0 }
+                match nodes[arm_id].data {
+                    AstData.MatchArm(r) => ar = r
+                    else => {}
+                }
+                if ar.count == 1 {
+                    if i + 1 < mr.count {
+                        fail(c, arm_id, "else arm must be the last arm in match")
+                    }
+                    if matched_arm == (~0 as u32) {
+                        matched_arm = i
+                        matched_body = children[ar.first + ar.count - 1]
+                    }
+                } else {
+                    var arm_matches = false
+                    for var p: u32 = 0; p < ar.count - 1 && !c.has_error; p += 1 {
+                        var pat_id = children[ar.first + p]
+                        var pt = resolve_type(c, pat_id)
+                        if !c.has_error && same_type(c, st, pt) {
+                            arm_matches = true
+                        }
+                    }
+                    if arm_matches && matched_arm == (~0 as u32) {
+                        matched_arm = i
+                        matched_body = children[ar.first + ar.count - 1]
+                    }
+                }
+            }
+            if !c.has_error {
+                if matched_arm == (~0 as u32) {
+                    fail(c, id, "match type did not match any arm")
+                } else {
+                    node_info(c, id).binding = matched_arm
+                    falls = check_statement(c, matched_body)
+                }
+            }
+        }
+        AstData.Match(mr) => {
+            var children = c.tree.children.as_slice()
+            var st = check_expr(c, children[mr.first], empty_type())
+            var has_else = false
+            var arm_falls = false
+            var pattern_count: u32 = 0
+            var seen_vals: Vec[u64]
+            seen_vals.init(c.arena, 16)
+            for var i: u32 = 1; i < mr.count && !c.has_error; i += 1 {
+                var arm_id = children[mr.first + i]
+                var ar = NodeRange { first: 0, count: 0 }
+                match nodes[arm_id].data {
+                    AstData.MatchArm(r) => ar = r
+                    else => {}
+                }
+                var saved_locals = c.locals.len
+                var entered_scope = false
+                if ar.count == 1 {
+                    if i + 1 < mr.count {
+                        fail(c, arm_id, "else arm must be the last arm in match")
+                    }
+                    has_else = true
+                } else if st.kind == TypeKind.TaggedUnion {
+                    var su = &c.sema.unions.data[st.record]
+                    var edecl = c.tree.enums.data[su.declaration]
+                    c.scope_depth += 1
+                    entered_scope = true
+                    for var p: u32 = 0; p < ar.count - 1 && !c.has_error; p += 1 {
+                        var pat_id = children[ar.first + p]
+                        var mem_id = pat_id
+                        var is_call_pat = false
+                        var pcr = NodeRange { first: 0, count: 0 }
+                        match nodes[pat_id].data {
+                            AstData.Call(r) => {
+                                is_call_pat = true
+                                pcr = r
+                                mem_id = children[r.first]
+                            }
+                            else => {}
+                        }
+                        var mlen: u32 = 0
+                        var mem_ok = false
+                        match nodes[mem_id].data {
+                            AstData.Member(m) => {
+                                mem_ok = true
+                                mlen = m.name_length
+                            }
+                            else => {}
+                        }
+                        if !mem_ok {
+                            fail(c, pat_id, "expected enum variant pattern")
+                            break
+                        }
+                        var ei = find_enum_for_member(c, mem_id)
+                        if ei != su.declaration {
+                            fail(c, pat_id, "match pattern enum mismatch")
+                            break
+                        }
+                        var mname = node_span(c.tree, mem_id, mlen)
+                        var v_idx = ~0 as u32
+                        for var ci: u32 = 0; ci < edecl.cases.count; ci += 1 {
+                            var cid = children[edecl.cases.first + ci]
+                            if same_span(c.tree, mname, node_ident_span(c.tree, cid)) {
+                                v_idx = ci
+                                break
+                            }
+                        }
+                        if v_idx == (~0 as u32) {
+                            fail(c, pat_id, "unknown enum variant")
+                            break
+                        }
+                        var uv = &su.variants.data[v_idx]
+                        if !is_call_pat {
+                            if uv.fields.len > 0 {
+                                fail(c, pat_id, "enum variant pattern requires payload bindings")
+                                break
+                            }
+                        } else {
+                            if uv.fields.len == 0 {
+                                fail(c, pat_id, "unit enum variant does not take pattern arguments")
+                                break
+                            }
+                            if (pcr.count - 1) != (uv.fields.len as u32) {
+                                fail(c, pat_id, "wrong number of pattern bindings")
+                                break
+                            }
+                            if ar.count > 2 {
+                                fail(c, pat_id, "cannot bind variables in multi-pattern match arm")
+                                break
+                            }
+                            for var bi: u32 = 0; bi < pcr.count - 1 && !c.has_error; bi += 1 {
+                                var arg_id = children[pcr.first + 1 + bi]
+                                var blen: u32 = 0
+                                var is_id = false
+                                match nodes[arg_id].data {
+                                    AstData.Identifier(l) => {
+                                        is_id = true
+                                        blen = l
+                                    }
+                                    else => {}
+                                }
+                                if !is_id {
+                                    fail(c, arg_id, "expected identifier or '_' in pattern")
+                                    break
+                                }
+                                var bname = node_span(c.tree, arg_id, blen)
+                                var bbytes = span_bytes(c.tree, bname)
+                                if bbytes == "_" {
+                                    node_info(c, arg_id).binding = ~0 as u32
+                                } else {
+                                    if find_local(c, bname, c.scope_depth) >= 0 {
+                                        fail(c, arg_id, "duplicate binding name in match arm")
+                                        break
+                                    }
+                                    var slot = c.slot_count
+                                    c.slot_count += 1
+                                    var ft = uv.fields.data[bi].type_info
+                                    var bsn = node_info(c, arg_id)
+                                    bsn.binding = slot
+                                    bsn.type_info = ft
+                                    var lv = LocalVar {
+                                        name: bname,
+                                        slot: slot,
+                                        type_info: ft,
+                                        is_const: false,
+                                        const_idx: 0,
+                                        depth: c.scope_depth,
+                                    }
+                                    c.locals.push(&lv)
+                                }
+                            }
+                        }
+                        if !c.has_error {
+                            var svals = seen_vals.as_slice()
+                            for var prev: i64 = 0; prev < len(svals); prev += 1 {
+                                if svals[prev] == (v_idx as u64) {
+                                    fail(c, pat_id, "duplicate match pattern")
+                                    break
+                                }
+                            }
+                            if !c.has_error {
+                                seen_vals.push_value(v_idx as u64)
+                                var mv_idx = c.sema.match_values.len as u32
+                                c.sema.match_values.push_value(v_idx as u64)
+                                var psn = node_info(c, pat_id)
+                                psn.binding = mv_idx
+                                psn.type_info = st
+                            }
+                        }
+                        pattern_count += 1
+                    }
+                } else {
+                    for var p: u32 = 0; p < ar.count - 1 && !c.has_error; p += 1 {
+                        var pat_id = children[ar.first + p]
+                        var pbits: u64 = 0
+                        var pstr: u32 = 0
+                        var pt = eval_const_expr(c, pat_id, st, &pbits, &pstr)
+                        if !c.has_error {
+                            if !same_type(c, pt, st) && !(!is_enum(pt) && !is_enum(st) && can_widen_num(pt.kind, st.kind)) {
+                                fail(c, pat_id, "match pattern type mismatch")
+                            } else {
+                                var svals = seen_vals.as_slice()
+                                for var prev: i64 = 0; prev < len(svals); prev += 1 {
+                                    if svals[prev] == pbits {
+                                        fail(c, pat_id, "duplicate match pattern")
+                                        break
+                                    }
+                                }
+                                if !c.has_error {
+                                    seen_vals.push_value(pbits)
+                                    var mv_idx = c.sema.match_values.len as u32
+                                    c.sema.match_values.push_value(pbits)
+                                    var sn = node_info(c, pat_id)
+                                    sn.binding = mv_idx
+                                    sn.type_info = st
+                                }
+                            }
+                        }
+                        pattern_count += 1
+                    }
+                }
+                var body = children[ar.first + ar.count - 1]
+                if !c.has_error && check_statement(c, body) {
+                    arm_falls = true
+                }
+                if entered_scope {
+                    c.scope_depth -= 1
+                    c.locals.len = saved_locals
+                }
+            }
+            if !c.has_error && !has_else {
+                if st.kind == TypeKind.TaggedUnion {
+                    var su = &c.sema.unions.data[st.record]
+                    if pattern_count >= (su.variants.len as u32) {
+                        has_else = true
+                    } else {
+                        fail(c, id, "match does not cover all enum cases")
+                    }
+                } else if is_enum(st) {
+                    var enums = c.tree.enums.as_slice()
+                    if pattern_count >= enums[st.record - 1].cases.count {
+                        has_else = true
+                    } else {
+                        fail(c, id, "match does not cover all enum cases")
+                    }
+                } else if st.kind == TypeKind.Bool {
+                    if pattern_count >= 2 {
+                        has_else = true
+                    } else {
+                        fail(c, id, "bool match requires an else arm")
+                    }
+                } else if is_integer(st.kind) {
+                    fail(c, id, "integer match requires an else arm")
+                }
+            }
+            falls = !has_else || arm_falls
+        }
+        AstData.For(h) => {
+            var saved_locals = c.locals.len
+            c.scope_depth += 1
+            if h.initializer != NODE_NONE {
+                check_statement(c, h.initializer)
+            }
+            if h.condition != NODE_NONE {
+                check_value(c, h.condition, simple_type(TypeKind.Bool))
+            }
+            if h.step != NODE_NONE {
+                check_expr(c, h.step, empty_type())
+            }
+            if h.label.length > 0 && !c.has_error {
+                var loops = c.loops.as_slice()
+                for lp in loops {
+                    if lp.label.length > 0 && same_span(c.tree, lp.label, h.label) {
+                        fail_at(c, h.label.offset, "duplicate loop label")
+                        break
+                    }
+                }
+            }
+            var le = LoopEntry { label: h.label, has_break: false }
+            c.loops.push(&le)
+            check_block(c, h.body)
+            var popped: LoopEntry
+            c.loops.pop(&popped)
+            c.scope_depth -= 1
+            c.locals.len = saved_locals
+            falls = h.condition != NODE_NONE || popped.has_break
+        }
+        AstData.ForIn(h) => {
+            var saved_locals = c.locals.len
+            c.scope_depth += 1
+            var item_t = empty_type()
+            if h.range_end != NODE_NONE {
+                var start_t = empty_type()
+                if is_literal_expr(c.tree, h.iterable) && !is_literal_expr(c.tree, h.range_end) {
+                    var end_t = check_expr(c, h.range_end, empty_type())
+                    if !c.has_error && !is_integer(end_t.kind) {
+                        fail(c, h.range_end, "range bounds must be integers")
+                    }
+                    if !c.has_error {
+                        start_t = check_value(c, h.iterable, end_t)
+                        item_t = end_t
+                    }
+                } else {
+                    start_t = check_expr(c, h.iterable, empty_type())
+                    if !c.has_error && !is_integer(start_t.kind) {
+                        fail(c, h.iterable, "range bounds must be integers")
+                    }
+                    if !c.has_error {
+                        check_value(c, h.range_end, start_t)
+                    }
+                    item_t = start_t
+                }
+            } else {
+                var iter_t = check_expr(c, h.iterable, empty_type())
+                if !c.has_error {
+                    if iter_t.kind != TypeKind.Slice && iter_t.kind != TypeKind.Array {
+                        fail(c, h.iterable, "for-in requires an array, slice, or range")
+                    } else {
+                        item_t = c.sema.elements.data[iter_t.element_type]
+                    }
+                }
+            }
+            if !c.has_error {
+                if h.index_name.length > 0 {
+                    var idx_slot = c.slot_count
+                    c.slot_count += 1
+                    if span_bytes(c.tree, h.index_name) != "_" {
+                        var ilv = LocalVar {
+                            name: h.index_name,
+                            slot: idx_slot,
+                            type_info: simple_type(TypeKind.I64),
+                            is_const: false,
+                            const_idx: 0,
+                            depth: c.scope_depth,
+                        }
+                        c.locals.push(&ilv)
+                    }
+                }
+                var item_slot = c.slot_count
+                c.slot_count += 1
+                if span_bytes(c.tree, h.item_name) != "_" {
+                    var lv = LocalVar {
+                        name: h.item_name,
+                        slot: item_slot,
+                        type_info: item_t,
+                        is_const: false,
+                        const_idx: 0,
+                        depth: c.scope_depth,
+                    }
+                    c.locals.push(&lv)
+                }
+                node_info(c, id).binding = item_slot
+                node_info(c, id).type_info = item_t
+            }
+            if h.label.length > 0 && !c.has_error {
+                var loops = c.loops.as_slice()
+                for lp in loops {
+                    if lp.label.length > 0 && same_span(c.tree, lp.label, h.label) {
+                        fail_at(c, h.label.offset, "duplicate loop label")
+                        break
+                    }
+                }
+            }
+            var le = LoopEntry { label: h.label, has_break: false }
+            c.loops.push(&le)
+            check_block(c, h.body)
+            var popped: LoopEntry
+            c.loops.pop(&popped)
+            c.scope_depth -= 1
+            c.locals.len = saved_locals
+            falls = true
+        }
+        else => {
+            var et = check_expr(c, id, empty_type())
+            var is_assign = false
+            match node.data {
+                AstData.Binary(bin) => {
+                    if (bin.op as u8) >= (BinaryOp.Assign as u8) && (bin.op as u8) <= (BinaryOp.AssignShiftRight as u8) {
+                        is_assign = true
+                    }
+                }
+                else => {}
+            }
+            if !c.has_error && et.kind == TypeKind.Result && !is_assign {
+                fail_at(c, nodes[id].pos, "unused error union result; handle it with '?' or 'or'")
+            }
+            falls = true
+        }
+    }
+    node_info(c, id).falls_through = falls
+    return falls
+}
+
+pub fun check_block(c: *Checker, id: u32): bool {
+    var nodes = c.tree.nodes.as_slice()
+    var br = NodeRange { first: 0, count: 0 }
+    match nodes[id].data {
+        AstData.Block(r) => br = r
+        else => {}
+    }
+    var children = c.tree.children.as_slice()
+    var saved_locals = c.locals.len
+    c.scope_depth += 1
+    var falls = true
+    for var i: u32 = 0; i < br.count && !c.has_error; i += 1 {
+        falls = check_statement(c, children[br.first + i])
+    }
+    c.scope_depth -= 1
+    c.locals.len = saved_locals
+    node_info(c, id).falls_through = falls
+    return falls
+}
