@@ -1,0 +1,16 @@
+// expect-stderr: enum only supports Eq and Hash traits
+
+trait Root {
+    fun value(self: *const Self): i32
+}
+
+trait Marker: Root {
+}
+
+enum Value: Marker {
+    One,
+}
+
+fun main(): i32 {
+    return 0
+}

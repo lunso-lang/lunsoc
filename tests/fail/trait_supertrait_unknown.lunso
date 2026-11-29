@@ -1,0 +1,8 @@
+// expect-stderr: unknown trait
+
+trait Broken: Missing {
+}
+
+fun main(): i32 {
+    return 0
+}

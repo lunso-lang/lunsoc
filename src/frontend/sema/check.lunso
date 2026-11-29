@@ -56,6 +56,8 @@ pub fun check(arena: *mem.Arena, tree: *Ast, out: *Sema, err: *SemaError): bool 
     c.locals.init(arena, 64)
     c.loops.init(arena, 8)
 
+    check_trait_inheritance(&c)
+
     for i in 0..tree.structs.len {
         var sr = SemaRecord {
             declaration: i as u32,
@@ -106,13 +108,7 @@ pub fun check(arena: *mem.Arena, tree: *Ast, out: *Sema, err: *SemaError): bool 
             fail_at(&c, edecl.name.offset, "plain enum without payload cannot have type parameters")
             break
         }
-        for var ti: u32 = 0; ti < edecl.traits.count && !c.has_error; ti += 1 {
-            var tn = children[edecl.traits.first + ti]
-            var tidx = resolve_trait_ref(&c, tn)
-            if !c.has_error && !is_eq_trait(&c, tidx) && !is_hash_trait(&c, tidx) {
-                fail(&c, tn, "enum only supports Eq and Hash traits")
-            }
-        }
+        check_plain_enum_traits(&c, edecl)
         var bt = resolve_enum_backing(&c, edecl)
         if !c.has_error && !is_integer(bt.kind) {
             fail(&c, edecl.backing, "enum backing type must be an integer")

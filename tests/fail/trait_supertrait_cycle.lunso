@@ -1,0 +1,14 @@
+// expect-stderr: cyclic supertrait hierarchy
+
+trait First: Second {
+}
+
+trait Second: Third {
+}
+
+trait Third: First {
+}
+
+fun main(): i32 {
+    return 0
+}

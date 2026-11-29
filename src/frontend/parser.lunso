@@ -1056,9 +1056,24 @@ fun is_int_backing_tok(p: *Parser, tok: lexer.Token): bool {
     return false
 }
 
+fun parse_supertrait_list(p: *Parser): ast.NodeRange {
+    var mark = p.pending.len
+    for !p.has_error {
+        push_child(p, parse_type_name(p))
+        if !match_tok(p, lexer.TokenKind.Plus) {
+            break
+        }
+    }
+    return finish_children(p, mark)
+}
+
 fun parse_trait(p: *Parser, public: bool): u32 {
     var kw = expect_tok(p, lexer.TokenKind.Trait, "expected 'trait'")
     var name = expect_tok(p, lexer.TokenKind.Identifier, "expected a trait name")
+    var supertraits = ast.NodeRange { first: 0, count: 0 }
+    if match_tok(p, lexer.TokenKind.Colon) {
+        supertraits = parse_supertrait_list(p)
+    }
     expect_tok(p, lexer.TokenKind.LeftBrace, "expected '{' after trait name")
     var mark = p.pending.len
     for !p.has_error && is_separator(p.current.kind) {
@@ -1106,6 +1121,7 @@ fun parse_trait(p: *Parser, public: bool): u32 {
     expect_tok(p, lexer.TokenKind.RightBrace, "expected '}' to end trait")
     var tr = ast.AstTrait {
         name: source_span(p, name),
+        supertraits: supertraits,
         methods: finish_children(p, mark),
         module: p.module,
         public: public,
