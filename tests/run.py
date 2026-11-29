@@ -16,11 +16,10 @@ LUNSOC = ROOT / "build" / "lunsoc"
 
 def find_boot() -> Path | None:
     env = os.environ.get("LUNSO_BOOT")
-    if env:
-        p = Path(env)
-        return p if p.is_file() else None
-    default = ROOT.parent / "lunso-boot" / "build" / "lunso"
-    return default if default.is_file() else None
+    if not env:
+        return None
+    p = Path(env)
+    return p if p.is_file() else None
 
 
 def parse_directives(path: Path) -> dict[str, str]:

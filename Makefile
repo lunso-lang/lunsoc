@@ -1,8 +1,8 @@
 CC ?= cc
-LUNSO ?= ../lunso-boot/build/lunso
+LUNSO ?= lunsoc
 FUZZ_ITERS ?= 20000
 SEMA_SRCS := src/frontend/sema.lunso $(wildcard src/frontend/sema/*.lunso)
-FUZZ_SEEDS := src/*.lunso src/frontend/*.lunso src/frontend/sema/*.lunso src/backend/*.lunso $(wildcard tests/pass/*.lunso ../lunso-boot/tests/pass/*.lunso)
+FUZZ_SEEDS := src/*.lunso src/frontend/*.lunso src/frontend/sema/*.lunso src/backend/*.lunso $(wildcard tests/pass/*.lunso)
 
 .PHONY: all test fuzz clean
 

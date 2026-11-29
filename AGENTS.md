@@ -4,7 +4,7 @@ Self-hosted compiler for the Lunso programming language (`lunsoc`), written in L
 
 ## Build, Test & Fuzz
 
-- `make LUNSO=/path/to/lunsoc` — Build `build/std-linux-x86_64.o` and `build/lunsoc` (defaults to `LUNSO=../lunso-boot/build/lunso`).
+- `make LUNSO=/path/to/lunsoc` — Build `build/std-linux-x86_64.o` and `build/lunsoc` (defaults to `LUNSO=lunsoc` from `PATH`).
 - `make test` — Run `python3 tests/run.py` (differential checks vs `LUNSO_BOOT`, runtime tests in `pass/`/`generics/`/`modules/`/`std/`, negative tests in `fail/`, and stage2/stage3 self-host bootstrap).
 - `make fuzz` — Build `build/fuzz` from `tests/fuzz.lunso` and run `FUZZ_ITERS` (default `20000`) iterations over `src/` and `tests/pass/`.
 - `make clean` — Remove `build/`.
