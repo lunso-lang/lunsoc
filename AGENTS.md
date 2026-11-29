@@ -1,5 +1,61 @@
 # lunsoc
 
+Self-hosted compiler for the Lunso programming language (`lunsoc`), written in Lunso and targeting QBE IL + native x86_64 Linux binaries.
+
+## Build, Test & Fuzz
+
+- `make LUNSO=/path/to/lunsoc` — Build `build/std-linux-x86_64.o` and `build/lunsoc` (defaults to `LUNSO=../lunso-boot/build/lunso`).
+- `make test` — Run `python3 tests/run.py` (differential checks vs `LUNSO_BOOT`, runtime tests in `pass/`/`generics/`/`modules/`/`std/`, negative tests in `fail/`, and stage2/stage3 self-host bootstrap).
+- `make fuzz` — Build `build/fuzz` from `tests/fuzz.lunso` and run `FUZZ_ITERS` (default `20000`) iterations over `src/` and `tests/pass/`.
+- `make clean` — Remove `build/`.
+
+## Project Map
+
+### Compiler (`src/`)
+
+Compilation pipeline: `lexer` -> `parser` -> `modules` -> `sema` -> `ir` -> `qbe` -> `native`.
+
+- `src/main.lunso` — Entry point (`main`). Initializes the root `mem.Arena`, loads CLI args via `args.load`, and calls `driver.run`.
+- `src/driver.lunso` — CLI driver (`run`, `run_compile`). Parses flags (`--parse`, `--check`, `--emit-ir`, `--emit-qbe`, `--emit-asm`, `-c`/`--emit-obj`, `--build`, `--run`, `--std`, `-I`, `-o`, `--link`, `-nostdlib`, `-h`/`--help`, `-V`/`--version`), resolves std/include paths, and orchestrates the compiler stages.
+- `src/frontend/lexer.lunso` — Lexer (`Lexer`, `Token`, `TokenKind`, `next_token`, `tokenize_all`). Tokenizes source bytes into tokens and lexeme spans.
+- `src/frontend/ast.lunso` — Arena-backed AST definitions (`Ast`, `AstNode`, `AstData`, `AstFunction`, `AstStruct`, `AstEnum`, `AstTrait`, `AstConst`, `AstImport`, `AstBinding`) and source offset/line/column conversion helpers (`offset_to_pos`, `pos_to_offset`).
+- `src/frontend/parser.lunso` — Recursive-descent parser (`parse`, `parse_append`, `ParseError`). Builds `ast.Ast` nodes from token streams.
+- `src/frontend/modules.lunso` — Module loader & diagnostics (`load`, `load_with_overlays`, `ModuleProgram`, `ModuleFile`). Resolves `import`s across project, `-I`, and `--std` paths, merges modules into a single AST, and formats Rust-style caret diagnostics (`report`, `report_note`, `print_rust_header`, `print_caret_styled`).
+- `src/frontend/sema.lunso` — Semantic analyzer (`check`, `Sema`, `SemaType`, `SemaNode`, `SemaError`). Name/scope resolution, type checking, numeric promotion, generic inference/monomorphization, trait bounds & `impl` checking, tagged union/enum exhaustiveness, and `const` evaluation.
+- `src/backend/ir.lunso` — Mid-level Lunso IR (`IrModule`, `IrFunction`, `IrInstruction`, `IrOp`). Lowers typed AST + `Sema` into IR (`lower`) and prints IR (`write`).
+- `src/backend/qbe.lunso` — QBE backend (`write`). Emits QBE IL text from `ir.IrModule`.
+- `src/backend/native.lunso` — Native toolchain driver (`build`, `run_exe`, `NativeOptions`). Invokes `qbe`, assembler/`cc`, and linker (linking `std-linux-x86_64.o` and any `--link` objects), and executes temporary binaries for `--run`.
+
+### Standard Library (`std/`)
+
+- `std/platform/linux_x86_64.s` — x86_64 Linux syscall wrappers and memory primitives (`lunso_sys_*`, `lunso_mem_map`, etc.), assembled into `build/std-linux-x86_64.o`.
+- `std/mem.lunso` — Raw heap helpers (`alloc_raw`, `realloc_raw`, `free_raw`) and `Arena` bump allocator (`init`, `alloc`, `alloc_one`, `alloc_many`, `reset`, `deinit`).
+- `std/args.lunso` — CLI argument loader (`load`).
+- `std/io.lunso` — Stdin/stdout/stderr I/O and formatted printing (`readln`, `prompt`, `read_line`, `print`, `println`, `eprint`, `eprintln`, `printf`, `printfln`, `eprintf`, `eprintfln`).
+- `std/fmt.lunso` — Integer/float/hex buffer formatting, `Builder`, and `{}` string formatting (`format`, `format_args`).
+- `std/str.lunso` — Byte-slice string helpers (`equals`, `starts_with`, `ends_with`, `split`, `join`, `replace`, `trim`, `find`, `hash`, `parse_u64`, `parse_i64`) and owned `String`.
+- `std/parse.lunso` — Generic `parse[T](s)` for primitive types.
+- `std/collections.lunso` — Generic containers: `Vec[T]`, `StrMap[V]`, `Stack[T]`, `HashMap[K: Eq + Hash, V]`.
+- `std/slice.lunso` — Generic slice algorithms (`sort`, `is_sorted`, `reverse`, `fill`, `find_by`, `any_of`, `all_of`, `count_by`, `index_of`, `contains`).
+- `std/file.lunso` — Low-level `File` handle API (`open_read`, `open_write`, `read_into`, `write_to`, `read_all`, `write_all`).
+- `std/fs.lunso` — High-level filesystem operations (`read_file`, `write_file`, `copy_file`, `exists`, `is_dir`, `is_file`, `create_dir`, `create_dir_all`, `remove_file`, `remove_dir`, `read_dir`, `rename`, `remove_all`).
+- `std/path.lunso` — Path utilities (`join`, `parent`, `basename`, `stem`, `extension`, `normalize`, `from_file_uri`, `to_file_uri`).
+- `std/os.lunso` — Low-level OS calls (`exit`, `mkdir`, `remove`, `rmdir`, `getenv`, `run`, `list_dir`, `DirEntry`).
+- `std/process.lunso` — Process utilities (`pid`, `ppid`, `cwd`, `chdir`, `run`, `Command`).
+- `std/console.lunso` — ANSI color constants and terminal color detection (`is_color_enabled`).
+- `std/time.lunso` — Clocks and sleep (`Instant`, `now_realtime`, `now_monotonic`, `monotonic_ns`, `monotonic_ms`, `sleep_ms`).
+- `std/rand.lunso` — OS entropy and `Rng` PRNG (`fill_bytes`, `u64_entropy`, `next_u64`, `range_i64`, `range_i32`).
+- `std/json.lunso` — JSON parser, `JsonValue` DOM, and serializer (`parse`, `write`, `stringify`).
+
+### Tests (`tests/`)
+
+- `tests/run.py` — Main test suite runner. Uses top-of-file comment directives: `// expect-exit:`, `// expect-stdout:`, `// args:`, `// lunsoc-only` (for positive tests) and `// mode:` (`tokens`/`parse`/`check`), `// expect-stderr:` (for negative tests).
+- `tests/fuzz.lunso` — In-process fuzzer exercising lexer, parser, and sema.
+- `tests/pass/` — Single-file positive compiler and runtime tests.
+- `tests/fail/` — Negative tests asserting lexer, parser, and semantic errors.
+- `tests/std/` — Standard library unit/integration tests.
+- `tests/generics/`, `tests/modules/` — Multi-file tests (entry point `main.lunso`) for cross-module generics and imports.
+
 ## Git Workflow
 
 - Prefer **atomic commits**: each commit should represent a single, self-contained logical change (e.g., one feature, one refactor, or one bug fix with its tests).
