@@ -242,6 +242,7 @@ pub struct AstFunction {
     body: u32
     module: u32
     owner_struct: u32
+    owner_enum: u32
     owner_trait: u32
     public: bool
     is_variadic: bool

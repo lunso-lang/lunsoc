@@ -51,6 +51,7 @@ pub fun check(arena: *mem.Arena, tree: *Ast, out: *Sema, err: *SemaError): bool 
     c.recursion_depth = 0
     c.module = 0
     c.owner_struct = ~0 as u32
+    c.owner_enum = ~0 as u32
     c.type_parameters = NodeRange { first: 0, count: 0 }
     c.instantiation_depth = 0
     c.locals.init(arena, 64)
@@ -108,7 +109,7 @@ pub fun check(arena: *mem.Arena, tree: *Ast, out: *Sema, err: *SemaError): bool 
             fail_at(&c, edecl.name.offset, "plain enum without payload cannot have type parameters")
             break
         }
-        check_plain_enum_traits(&c, edecl)
+        check_plain_enum_traits(&c, i as u32)
         var bt = resolve_enum_backing(&c, edecl)
         if !c.has_error && !is_integer(bt.kind) {
             fail(&c, edecl.backing, "enum backing type must be an integer")
@@ -158,6 +159,7 @@ pub fun check(arena: *mem.Arena, tree: *Ast, out: *Sema, err: *SemaError): bool 
             slot_count: 0,
             declaration: i as u32,
             owner_record: ~0 as u32,
+            owner_enum: fdecl.owner_enum,
             instantiated_at: NODE_NONE,
             param_types: Vec[SemaType] { arena: arena },
             arguments: Vec[SemaType] { arena: arena },
@@ -181,13 +183,23 @@ pub fun check(arena: *mem.Arena, tree: *Ast, out: *Sema, err: *SemaError): bool 
             check_struct_traits(&c, i as u32)
         }
     }
+    for var i: u64 = 0; i < tree.enums.len && !c.has_error; i += 1 {
+        if !enums[i].has_payload {
+            check_plain_enum_traits(&c, i as u32)
+        }
+    }
+    for var i: u64 = 0; i < out.unions.len && !c.has_error; i += 1 {
+        if out.unions.data[i].state == 2 {
+            check_union_traits(&c, i as u32)
+        }
+    }
 
     // Check function bodies (including generic specializations appended during checking)
     for var i: i64 = 0; i < (out.functions.len as i64) && !c.has_error; i += 1 {
         var sf_list = out.functions.data
         var decl_idx = sf_list[i].declaration
         var fdecl = fns[decl_idx]
-        if fdecl.body == NODE_NONE || (fdecl.owner_trait != (~0 as u32) && sf_list[i].owner_record == (~0 as u32)) || (fdecl.type_parameters.count > 0 && sf_list[i].arguments.len == 0) {
+        if fdecl.body == NODE_NONE || (fdecl.owner_trait != (~0 as u32) && sf_list[i].owner_record == (~0 as u32) && sf_list[i].owner_enum == (~0 as u32)) || (fdecl.type_parameters.count > 0 && sf_list[i].arguments.len == 0) {
             continue
         }
         var saved: TypeScope
@@ -198,11 +210,20 @@ pub fun check(arena: *mem.Arena, tree: *Ast, out: *Sema, err: *SemaError): bool 
                                      (sf_list[i].arguments).as_slice(),
                                      c.instantiation_depth + 1)
             c.owner_struct = sr.declaration
+            c.owner_enum = ~0 as u32
+        } else if sf_list[i].owner_enum != (~0 as u32) {
+            var edecl = tree.enums.data[sf_list[i].owner_enum]
+            saved = enter_type_scope(&c, fdecl.module, edecl.type_parameters,
+                                     (sf_list[i].arguments).as_slice(),
+                                     c.instantiation_depth + 1)
+            c.owner_struct = ~0 as u32
+            c.owner_enum = sf_list[i].owner_enum
         } else {
             saved = enter_type_scope(&c, fdecl.module, fdecl.type_parameters,
                                      (sf_list[i].arguments).as_slice(),
                                      c.instantiation_depth + 1)
             c.owner_struct = fdecl.owner_struct
+            c.owner_enum = fdecl.owner_enum
         }
         c.current_return = sf_list[i].result
         c.current_fn_idx = i as u32

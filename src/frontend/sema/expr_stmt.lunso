@@ -690,7 +690,7 @@ fun check_expr(c: *Checker, id: u32, expected: SemaType): SemaType {
                     }
                     var mname = node_span(c.tree, callee, c_mem_len)
                     var mbytes = span_bytes(c.tree, mname)
-                    if base_t.kind != TypeKind.Struct {
+                    if base_t.kind != TypeKind.Struct && base_t.kind != TypeKind.TaggedUnion && !is_enum(base_t) {
                         if app == NODE_NONE && mbytes == "hash" && cr.count == 1 && supports_hash(c, base_t) {
                             var sn = node_info(c, id)
                             sn.builtin = SemaBuiltin.Hash
@@ -708,15 +708,36 @@ fun check_expr(c: *Checker, id: u32, expected: SemaType): SemaType {
                                 }
                             }
                         } else {
-                            res = fail(c, callee, "method receiver must be a struct or pointer to struct")
+                            res = fail(c, callee, "method receiver must be a struct, enum, or pointer to one")
                         }
                     } else {
-                        var sr = c.sema.records.data[base_t.record]
-                        var fi = find_method_idx(c, sr.declaration, mname)
+                        var owner_enum = ~0 as u32
+                        var decl_traits = NodeRange { first: 0, count: 0 }
+                        var decl_module: u32 = 0
+                        var method_args: Vec[SemaType]
+                        var fi = ~0 as u32
+                        if base_t.kind == TypeKind.Struct {
+                            var sr = c.sema.records.data[base_t.record]
+                            decl_traits = c.tree.structs.data[sr.declaration].traits
+                            decl_module = c.tree.structs.data[sr.declaration].module
+                            method_args = sr.arguments
+                            fi = find_method_idx(c, sr.declaration, mname)
+                        } else {
+                            if base_t.kind == TypeKind.TaggedUnion {
+                                var su = c.sema.unions.data[base_t.record]
+                                owner_enum = su.declaration
+                                method_args = su.arguments
+                            } else {
+                                owner_enum = base_t.record - 1
+                            }
+                            decl_traits = c.tree.enums.data[owner_enum].traits
+                            decl_module = c.tree.enums.data[owner_enum].module
+                            fi = find_enum_method_idx(c, owner_enum, mname)
+                        }
                         var is_default_trait = false
                         if fi == (~0 as u32) {
                             var def_tr: u32 = 0
-                            var def_mfn = find_default_trait_method(c, sr.declaration, mbytes, &def_tr)
+                            var def_mfn = find_default_trait_method(c, decl_traits, decl_module, mbytes, &def_tr)
                             if def_mfn != (~0 as u32) {
                                 var tr = c.tree.traits.data[def_tr]
                                 if !tr.public && tr.module != c.module {
@@ -724,7 +745,11 @@ fun check_expr(c: *Checker, id: u32, expected: SemaType): SemaType {
                                 } else if app != NODE_NONE {
                                     res = fail(c, app, "method does not take type arguments")
                                 } else {
-                                    fi = instantiate_default_trait_method(c, base_t.record, def_mfn)
+                                    if base_t.kind == TypeKind.Struct {
+                                        fi = instantiate_default_trait_method(c, base_t.record, def_mfn)
+                                    } else {
+                                        fi = instantiate_default_enum_trait_method(c, base_t, def_mfn)
+                                    }
                                     is_default_trait = true
                                 }
                             } else if app == NODE_NONE && mbytes == "hash" && cr.count == 1 && supports_hash(c, base_t) {
@@ -760,16 +785,16 @@ fun check_expr(c: *Checker, id: u32, expected: SemaType): SemaType {
                                 } else {
                                     if fdecls[fi].type_parameters.count > 0 {
                                         if app == NODE_NONE {
-                                            if fdecls[fi].type_parameters.count == (sr.arguments.len as u32) {
+                                            if fdecls[fi].type_parameters.count == (method_args.len as u32) {
                                                 var margs: Vec[SemaType]
-                                                margs.init(c.arena, sr.arguments.len)
-                                                for var ai: u64 = 0; ai < sr.arguments.len; ai += 1 {
-                                                    margs.push(&sr.arguments.data[ai])
+                                                margs.init(c.arena, method_args.len)
+                                                for var ai: u64 = 0; ai < method_args.len; ai += 1 {
+                                                    margs.push(&method_args.data[ai])
                                                 }
                                                 fi = specialize_function_with_args(c, id, fi, margs)
                                             } else {
                                                 var inferred_args: Vec[SemaType]
-                                                if infer_method_type_args(c, id, fi, sr.arguments, &inferred_args) {
+                                                if infer_method_type_args(c, id, fi, method_args, &inferred_args) {
                                                     fi = specialize_function_with_args(c, id, fi, inferred_args)
                                                 } else if !c.has_error {
                                                     res = fail(c, callee, "generic method requires explicit type arguments")
@@ -820,6 +845,8 @@ fun check_expr(c: *Checker, id: u32, expected: SemaType): SemaType {
                                             if recv_t.kind == TypeKind.Pointer {
                                                 if !same_type(c, base_t, self_t) {
                                                     res = fail(c, recv_id, "method receiver type mismatch")
+                                                } else if is_enum(base_t) {
+                                                    mcall = 3
                                                 } else {
                                                     mcall = 1
                                                 }

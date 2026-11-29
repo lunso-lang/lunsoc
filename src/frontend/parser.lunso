@@ -1020,6 +1020,7 @@ fun parse_function(p: *Parser, public: bool): u32 {
         body: body,
         module: p.module,
         owner_struct: ~0 as u32,
+        owner_enum: ~0 as u32,
         owner_trait: ~0 as u32,
         public: public,
         is_variadic: is_variadic,
@@ -1104,6 +1105,7 @@ fun parse_trait(p: *Parser, public: bool): u32 {
             body: body,
             module: p.module,
             owner_struct: ~0 as u32,
+            owner_enum: ~0 as u32,
             owner_trait: p.tree.traits.len as u32,
             public: mpub,
             is_variadic: is_variadic,
@@ -1229,12 +1231,49 @@ fun parse_enum(p: *Parser, public: bool): u32 {
     }
     expect_tok(p, lexer.TokenKind.LeftBrace, "expected '{' after enum header")
 
+    var enum_idx = p.tree.enums.len as u32
     var has_any_payload = false
     var mark = p.pending.len
     for !p.has_error && is_separator(p.current.kind) {
         advance(p)
     }
     for !p.has_error && p.current.kind != lexer.TokenKind.RightBrace && p.current.kind != lexer.TokenKind.Eof {
+        if p.current.kind == lexer.TokenKind.Pub || p.current.kind == lexer.TokenKind.Fun {
+            var m_pub = match_tok(p, lexer.TokenKind.Pub)
+            var fn_node = parse_function(p, m_pub)
+            if !p.has_error {
+                var fn_idx: u32 = 0
+                match p.tree.nodes.data[fn_node].data {
+                    AstData.Function(fi) => fn_idx = fi
+                    else => {}
+                }
+                p.tree.functions.data[fn_idx].owner_enum = enum_idx
+                if type_params.count > 0 {
+                    var own_tp = p.tree.functions.data[fn_idx].type_parameters
+                    if own_tp.count == 0 {
+                        p.tree.functions.data[fn_idx].type_parameters = type_params
+                    } else {
+                        var first_tp = p.tree.children.len as u32
+                        for var ti: u32 = 0; ti < type_params.count; ti += 1 {
+                            var cid = p.tree.children.data[type_params.first + ti]
+                            p.tree.children.push(&cid)
+                        }
+                        for var ti: u32 = 0; ti < own_tp.count; ti += 1 {
+                            var cid = p.tree.children.data[own_tp.first + ti]
+                            p.tree.children.push(&cid)
+                        }
+                        p.tree.functions.data[fn_idx].type_parameters = ast.NodeRange {
+                            first: first_tp,
+                            count: type_params.count + own_tp.count,
+                        }
+                    }
+                }
+            }
+            for !p.has_error && is_separator(p.current.kind) {
+                advance(p)
+            }
+            continue
+        }
         var member = expect_tok(p, lexer.TokenKind.Identifier, "expected an enum member name")
         var val = ast.NODE_NONE
         var has_case_payload = false

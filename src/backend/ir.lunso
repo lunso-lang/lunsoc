@@ -688,15 +688,29 @@ fun lower_call(l: *Lowering, id: u32): u32 {
                 AstData.Identifier(_) => recv_is_ident = true
                 else => {}
             }
-            if uses_storage(target.type_info) || target.is_const {
+            if target.is_enum_case && !uses_storage(target.type_info) {
+                recv_val = emit_value(l, IrOp.StorageAlloc, target.type_info, 0, 0, 0)
+                var enum_val = lower_expression(l, recv_id)
+                emit(l, IrInstruction { op: IrOp.MemoryStore, type_info: target.type_info, result: 0, a: recv_val, b: enum_val, c: 0 })
+            } else if uses_storage(target.type_info) || target.is_const {
                 recv_val = lower_expression(l, recv_id)
             } else if !recv_is_ident {
                 recv_val = lower_memory_address(l, recv_id)
+                if recv_val == 0 {
+                    recv_val = emit_value(l, IrOp.StorageAlloc, target.type_info, 0, 0, 0)
+                    var temp_val = lower_expression(l, recv_id)
+                    emit(l, IrInstruction { op: IrOp.MemoryStore, type_info: target.type_info, result: 0, a: recv_val, b: temp_val, c: 0 })
+                }
             } else {
                 recv_val = emit_value(l, IrOp.LocalAddress, target.type_info, target.binding, 0, 0)
             }
         } else {
             recv_val = lower_expression(l, recv_id)
+            if info.method_call == 3 {
+                var recv_t = lower_node(l, recv_id).type_info
+                var pointee = l.sem.pointees.data[recv_t.pointee]
+                recv_val = emit_value(l, IrOp.MemoryLoad, pointee, recv_val, 0, 0)
+            }
         }
         temp_vals[0] = recv_val
         arg_offset = 1
@@ -1626,9 +1640,9 @@ pub fun lower(arena: *mem.Arena, tree: *Ast, sem: *Sema, out: *IrModule): bool {
     for i, sf in sema_fns {
         if l.failed { break }
         var fdecl = ast_fns[sf.declaration]
-        var is_trait_template = fdecl.owner_trait != (~0 as u32) && sf.owner_record == (~0 as u32)
+        var is_trait_template = fdecl.owner_trait != (~0 as u32) && sf.owner_record == (~0 as u32) && sf.owner_enum == (~0 as u32)
         var is_template = is_trait_template || (fdecl.type_parameters.count > 0 && sf.arguments.len == 0)
-        var is_spec = sf.owner_record != (~0 as u32) || (fdecl.type_parameters.count > 0 && sf.arguments.len > 0)
+        var is_spec = sf.owner_record != (~0 as u32) || (fdecl.owner_trait != (~0 as u32) && sf.owner_enum != (~0 as u32)) || (fdecl.type_parameters.count > 0 && sf.arguments.len > 0)
         var first_param = out.parameters.len as u32
         var ptypes = sf.param_types.as_slice()
         for pt in ptypes {
@@ -1647,7 +1661,7 @@ pub fun lower(arena: *mem.Arena, tree: *Ast, sem: *Sema, out: *IrModule): bool {
             external: fdecl.body == NODE_NONE,
             template_only: is_template,
             specialization: is_spec,
-            is_method: fdecl.owner_struct != (~0 as u32),
+            is_method: fdecl.owner_struct != (~0 as u32) || fdecl.owner_enum != (~0 as u32),
         }
         out.functions.push(&irf)
         if !is_template && fdecl.body != NODE_NONE {

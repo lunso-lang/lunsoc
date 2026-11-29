@@ -70,6 +70,7 @@ pub struct SemaFunction {
     slot_count: u32
     declaration: u32
     owner_record: u32
+    owner_enum: u32
     instantiated_at: u32
     param_types: Vec[SemaType]
     arguments: Vec[SemaType]
