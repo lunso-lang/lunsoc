@@ -1026,9 +1026,131 @@ fun check_generic_bounds(c: *Checker, site_id: u32, tp_range: NodeRange, decl_mo
     return true
 }
 
+struct TraitMethodDecl {
+    declaration: u32
+    site: u32
+}
+
+fun trait_method_signatures_match(c: *Checker, a_idx: u32, b_idx: u32): bool {
+    var a = c.tree.functions.data[a_idx]
+    var b = c.tree.functions.data[b_idx]
+    if a.parameters.count != b.parameters.count || a.is_variadic != b.is_variadic {
+        return false
+    }
+    var children = c.tree.children.as_slice()
+    var nodes = c.tree.nodes.as_slice()
+    var saved_mod = c.module
+    c.module = a.module
+    var a_ret = resolve_type(c, a.return_type)
+    c.module = b.module
+    var b_ret = resolve_type(c, b.return_type)
+    c.module = saved_mod
+    if c.has_error || !same_type(c, a_ret, b_ret) {
+        return false
+    }
+    for var pi: u32 = 0; pi < a.parameters.count; pi += 1 {
+        var a_pt = NODE_NONE
+        var b_pt = NODE_NONE
+        match nodes[children[a.parameters.first + pi]].data {
+            AstData.Parameter(p) => a_pt = p.type_node
+            else => {}
+        }
+        match nodes[children[b.parameters.first + pi]].data {
+            AstData.Parameter(p) => b_pt = p.type_node
+            else => {}
+        }
+        c.module = a.module
+        var a_type = resolve_type(c, a_pt)
+        c.module = b.module
+        var b_type = resolve_type(c, b_pt)
+        c.module = saved_mod
+        if c.has_error || !same_type(c, a_type, b_type) {
+            return false
+        }
+    }
+    return true
+}
+
+fun check_trait_method_conflicts(c: *Checker, owner_record: u32, owner_enum: u32,
+                                 decl_module: u32, type_parameters: NodeRange,
+                                 arguments: []SemaType, closure: []TraitClosureEntry) {
+    var children = c.tree.children.as_slice()
+    var nodes = c.tree.nodes.as_slice()
+    var methods: Vec[TraitMethodDecl]
+    if methods.init(c.arena, 16) < 0 {
+        fail_at(c, 0, "could not allocate trait method list")
+        return
+    }
+    for entry in closure {
+        var tidx = entry.index
+        if is_eq_trait(c, tidx) || is_hash_trait(c, tidx) { continue }
+        var tr = c.tree.traits.data[tidx]
+        for var mi: u32 = 0; mi < tr.methods.count; mi += 1 {
+            var mnode_id = children[tr.methods.first + mi]
+            var mfn_idx = ~0 as u32
+            match nodes[mnode_id].data {
+                AstData.Function(fi) => mfn_idx = fi
+                else => {}
+            }
+            if mfn_idx != (~0 as u32) {
+                methods.push_value(TraitMethodDecl { declaration: mfn_idx, site: entry.site })
+            }
+        }
+    }
+
+    var struct_decl = ~0 as u32
+    if owner_record != (~0 as u32) {
+        struct_decl = c.sema.records.data[owner_record].declaration
+    }
+    var saved = enter_type_scope(c, decl_module, type_parameters, arguments,
+                                 c.instantiation_depth + 1)
+    c.owner_struct = struct_decl
+    c.owner_enum = owner_enum
+    for var i: u64 = 0; i < methods.len && !c.has_error; i += 1 {
+        var first = methods.data[i]
+        var first_decl = c.tree.functions.data[first.declaration]
+        var name = span_bytes(c.tree, first_decl.name)
+        var seen = false
+        for var prev: u64 = 0; prev < i; prev += 1 {
+            var prev_decl = c.tree.functions.data[methods.data[prev].declaration]
+            if span_bytes(c.tree, prev_decl.name) == name {
+                seen = true
+                break
+            }
+        }
+        if seen { continue }
+
+        var impl_fi = ~0 as u32
+        if struct_decl != (~0 as u32) {
+            impl_fi = find_method_idx_by_bytes(c, struct_decl, name)
+        } else {
+            impl_fi = find_enum_method_idx_by_bytes(c, owner_enum, name)
+        }
+        var default_count: u32 = 0
+        if first_decl.body != NODE_NONE { default_count = 1 }
+        for var j: u64 = i + 1; j < methods.len; j += 1 {
+            var other = methods.data[j]
+            var other_decl = c.tree.functions.data[other.declaration]
+            if span_bytes(c.tree, other_decl.name) != name { continue }
+            if !trait_method_signatures_match(c, first.declaration, other.declaration) {
+                if !c.has_error {
+                    fail(c, other.site, "conflicting trait method signatures")
+                }
+                break
+            }
+            if other_decl.body != NODE_NONE { default_count += 1 }
+        }
+        if !c.has_error && default_count > 1 && impl_fi == (~0 as u32) {
+            fail(c, first.site, "ambiguous default trait method")
+        }
+    }
+    leave_type_scope(c, saved)
+}
+
 pub fun check_struct_traits(c: *Checker, rec_idx: u32) {
     var sr = &c.sema.records.data[rec_idx]
-    var decl = c.tree.structs.data[sr.declaration]
+    var decl_idx = sr.declaration
+    var decl = c.tree.structs.data[decl_idx]
     if decl.traits.count == 0 || c.has_error { return }
     var self_t = simple_type(TypeKind.Struct)
     self_t.record = rec_idx
@@ -1036,6 +1158,9 @@ pub fun check_struct_traits(c: *Checker, rec_idx: u32) {
     var children = c.tree.children.as_slice()
     var closure: Vec[TraitClosureEntry]
     collect_trait_closure(c, decl.traits, decl.module, &closure)
+    check_trait_method_conflicts(c, rec_idx, ~0 as u32, decl.module, decl.type_parameters,
+                                 (c.sema.records.data[rec_idx].arguments).as_slice(), closure.as_slice())
+    if c.has_error { return }
     for entry in closure.as_slice() {
         if c.has_error { return }
         var tnode = entry.site
@@ -1070,7 +1195,7 @@ pub fun check_struct_traits(c: *Checker, rec_idx: u32) {
                                          c.instantiation_depth + 1)
             var saved_owner = c.owner_struct
             var saved_owner_enum = c.owner_enum
-            c.owner_struct = sr.declaration
+            c.owner_struct = decl_idx
             c.owner_enum = ~0 as u32
             for var mi: u32 = 0; mi < tr.methods.count && !c.has_error; mi += 1 {
                 var mnode_id = children[tr.methods.first + mi]
@@ -1081,7 +1206,7 @@ pub fun check_struct_traits(c: *Checker, rec_idx: u32) {
                 }
                 var mfn_decl = c.tree.functions.data[mfn_idx]
                 var mname = span_bytes(c.tree, mfn_decl.name)
-                var impl_fi = find_method_idx_by_bytes(c, sr.declaration, mname)
+                var impl_fi = find_method_idx_by_bytes(c, decl_idx, mname)
                 if impl_fi == (~0 as u32) {
                     if mfn_decl.body == NODE_NONE {
                         fail(c, tnode, "struct does not implement required trait method")
@@ -1191,6 +1316,11 @@ pub fun check_union_traits(c: *Checker, u_idx: u32) {
     if decl.traits.count == 0 || c.has_error { return }
     var closure: Vec[TraitClosureEntry]
     collect_trait_closure(c, decl.traits, decl.module, &closure)
+    if c.sema.functions.len >= c.tree.functions.len {
+        check_trait_method_conflicts(c, ~0 as u32, decl_idx, decl.module, decl.type_parameters,
+                                     (c.sema.unions.data[u_idx].arguments).as_slice(), closure.as_slice())
+        if c.has_error { return }
+    }
     for entry in closure.as_slice() {
         if c.has_error { return }
         var tnode = entry.site
@@ -1232,6 +1362,12 @@ pub fun check_plain_enum_traits(c: *Checker, enum_decl: u32) {
     var decl = c.tree.enums.data[enum_decl]
     var closure: Vec[TraitClosureEntry]
     collect_trait_closure(c, decl.traits, decl.module, &closure)
+    if c.sema.functions.len >= c.tree.functions.len {
+        var no_args: Vec[SemaType]
+        check_trait_method_conflicts(c, ~0 as u32, enum_decl, decl.module, decl.type_parameters,
+                                     no_args.as_slice(), closure.as_slice())
+        if c.has_error { return }
+    }
     for entry in closure.as_slice() {
         if c.has_error { return }
         var tidx = entry.index

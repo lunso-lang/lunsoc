@@ -1,0 +1,68 @@
+// expect-exit: 0
+// lunsoc-only
+
+trait Root {
+}
+
+trait Left: Root {
+    fun value(self: *const Self): i32 {
+        return 1
+    }
+}
+
+trait Right: Root {
+    fun value(self: *const Self): i32 {
+        return 2
+    }
+}
+
+trait Both: Left + Right {
+}
+
+struct Resolved: Both {
+    n: i32
+
+    pub fun value(self: *const Self): i32 {
+        return self.n + 8
+    }
+}
+
+enum EnumResolved: Both {
+    One,
+
+    pub fun value(self: *const Self): i32 {
+        return 12
+    }
+}
+
+trait RequiredLeft {
+    fun required(self: *const Self): i32
+}
+
+trait RequiredRight {
+    fun required(self: *const Self): i32
+}
+
+trait RequiredBoth: RequiredLeft + RequiredRight {
+}
+
+struct Compatible: RequiredBoth {
+    n: i32
+
+    pub fun required(self: *const Self): i32 {
+        return self.n
+    }
+}
+
+fun main(): i32 {
+    var resolved = Resolved { n: 4 }
+    if resolved.value() != 12 { return 1 }
+
+    var enum_resolved = EnumResolved.One
+    if enum_resolved.value() != 12 { return 2 }
+
+    var compatible = Compatible { n: 7 }
+    if compatible.required() != 7 { return 3 }
+
+    return 0
+}

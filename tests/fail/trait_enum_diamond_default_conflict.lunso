@@ -1,0 +1,24 @@
+// expect-stderr: ambiguous default trait method
+
+trait Left {
+    fun value(self: *const Self): i32 {
+        return 1
+    }
+}
+
+trait Right {
+    fun value(self: *const Self): i32 {
+        return 2
+    }
+}
+
+trait Both: Left + Right {
+}
+
+enum Broken: Both {
+    One,
+}
+
+fun main(): i32 {
+    return 0
+}

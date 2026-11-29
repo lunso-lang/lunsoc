@@ -178,8 +178,8 @@ pub fun check(arena: *mem.Arena, tree: *Ast, out: *Sema, err: *SemaError): bool 
         }
     }
 
-    for var i: u64 = 0; i < tree.structs.len && !c.has_error; i += 1 {
-        if sdecls[i].type_parameters.count == 0 {
+    for var i: u64 = 0; i < out.records.len && !c.has_error; i += 1 {
+        if out.records.data[i].state == 2 {
             check_struct_traits(&c, i as u32)
         }
     }
