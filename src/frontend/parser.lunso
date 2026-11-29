@@ -1020,6 +1020,7 @@ fun parse_function(p: *Parser, public: bool): u32 {
         body: body,
         module: p.module,
         owner_struct: ~0 as u32,
+        owner_trait: ~0 as u32,
         public: public,
         is_variadic: is_variadic,
     }
@@ -1088,6 +1089,7 @@ fun parse_trait(p: *Parser, public: bool): u32 {
             body: body,
             module: p.module,
             owner_struct: ~0 as u32,
+            owner_trait: p.tree.traits.len as u32,
             public: mpub,
             is_variadic: is_variadic,
         }

@@ -80,6 +80,7 @@ pub struct IrFunction {
     external: bool
     template_only: bool
     specialization: bool
+    is_method: bool
 }
 
 pub struct IrModule {
@@ -1625,8 +1626,9 @@ pub fun lower(arena: *mem.Arena, tree: *Ast, sem: *Sema, out: *IrModule): bool {
     for i, sf in sema_fns {
         if l.failed { break }
         var fdecl = ast_fns[sf.declaration]
-        var is_template = fdecl.type_parameters.count > 0 && sf.arguments.len == 0
-        var is_spec = fdecl.type_parameters.count > 0 && sf.arguments.len > 0
+        var is_trait_template = fdecl.owner_trait != (~0 as u32) && sf.owner_record == (~0 as u32)
+        var is_template = is_trait_template || (fdecl.type_parameters.count > 0 && sf.arguments.len == 0)
+        var is_spec = sf.owner_record != (~0 as u32) || (fdecl.type_parameters.count > 0 && sf.arguments.len > 0)
         var first_param = out.parameters.len as u32
         var ptypes = sf.param_types.as_slice()
         for pt in ptypes {
@@ -1645,6 +1647,7 @@ pub fun lower(arena: *mem.Arena, tree: *Ast, sem: *Sema, out: *IrModule): bool {
             external: fdecl.body == NODE_NONE,
             template_only: is_template,
             specialization: is_spec,
+            is_method: fdecl.owner_struct != (~0 as u32),
         }
         out.functions.push(&irf)
         if !is_template && fdecl.body != NODE_NONE {
