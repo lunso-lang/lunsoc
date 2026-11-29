@@ -688,11 +688,11 @@ fun lower_call(l: *Lowering, id: u32): u32 {
                 AstData.Identifier(_) => recv_is_ident = true
                 else => {}
             }
-            if target.is_enum_case && !uses_storage(target.type_info) {
+            if (target.is_enum_case || target.is_const) && !uses_storage(target.type_info) {
                 recv_val = emit_value(l, IrOp.StorageAlloc, target.type_info, 0, 0, 0)
-                var enum_val = lower_expression(l, recv_id)
-                emit(l, IrInstruction { op: IrOp.MemoryStore, type_info: target.type_info, result: 0, a: recv_val, b: enum_val, c: 0 })
-            } else if uses_storage(target.type_info) || target.is_const {
+                var scalar_val = lower_expression(l, recv_id)
+                emit(l, IrInstruction { op: IrOp.MemoryStore, type_info: target.type_info, result: 0, a: recv_val, b: scalar_val, c: 0 })
+            } else if uses_storage(target.type_info) {
                 recv_val = lower_expression(l, recv_id)
             } else if !recv_is_ident {
                 recv_val = lower_memory_address(l, recv_id)

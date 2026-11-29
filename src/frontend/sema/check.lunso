@@ -213,7 +213,11 @@ pub fun check(arena: *mem.Arena, tree: *Ast, out: *Sema, err: *SemaError): bool 
             c.owner_enum = ~0 as u32
         } else if sf_list[i].owner_enum != (~0 as u32) {
             var edecl = tree.enums.data[sf_list[i].owner_enum]
-            saved = enter_type_scope(&c, fdecl.module, edecl.type_parameters,
+            var method_type_parameters = fdecl.type_parameters
+            if fdecl.owner_trait != (~0 as u32) {
+                method_type_parameters = edecl.type_parameters
+            }
+            saved = enter_type_scope(&c, fdecl.module, method_type_parameters,
                                      (sf_list[i].arguments).as_slice(),
                                      c.instantiation_depth + 1)
             c.owner_struct = ~0 as u32

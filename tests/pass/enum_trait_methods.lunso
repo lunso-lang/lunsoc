@@ -35,7 +35,13 @@ enum State: u8, Advanced {
     pub fun value_score(self: Self): i32 {
         return (self as i32) + 10
     }
+
+    pub fun identity[U](self: *const Self, value: U): U {
+        return value
+    }
 }
+
+const CONST_STATE: State = State.On
 
 enum Override: Scorable {
     Empty,
@@ -73,6 +79,10 @@ enum Value[T]: Advanced {
 
     pub fun clear(self: *Self) {
         *self = Value.None
+    }
+
+    pub fun convert[U](self: *const Self, value: U): U {
+        return value
     }
 }
 
@@ -134,6 +144,10 @@ fun main(): i32 {
         Value.None => {}
         else => return 26
     }
+
+    if CONST_STATE.score() != 5 { return 27 }
+    if state.identity(77 as i64) != 77 { return 28 }
+    if number.convert(123 as i64) != 123 { return 29 }
 
     return 0
 }

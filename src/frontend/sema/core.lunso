@@ -1216,7 +1216,11 @@ pub fun check_struct_traits(c: *Checker, rec_idx: u32) {
                     continue
                 }
                 impl_fi = specialize_struct_method(c, self_t, impl_fi)
-                if c.has_error || impl_fi == (~0 as u32) { break }
+                if c.has_error { break }
+                if impl_fi == (~0 as u32) {
+                    fail(c, tnode, "generic method cannot implement non-generic trait method")
+                    break
+                }
                 var impl_sf = &c.sema.functions.data[impl_fi]
                 if impl_sf.param_types.len != (mfn_decl.parameters.count as u64) {
                     fail(c, tnode, "trait method parameter count mismatch")
@@ -1281,7 +1285,11 @@ fun check_enum_trait_methods(c: *Checker, enum_decl: u32, self_t: SemaType, tnod
             continue
         }
         impl_fi = specialize_enum_method(c, self_t, impl_fi)
-        if c.has_error || impl_fi == (~0 as u32) { break }
+        if c.has_error { break }
+        if impl_fi == (~0 as u32) {
+            fail(c, tnode, "generic method cannot implement non-generic trait method")
+            break
+        }
         var impl_param_count = c.sema.functions.data[impl_fi].param_types.len
         if impl_param_count != (mfn_decl.parameters.count as u64) {
             fail(c, tnode, "trait method parameter count mismatch")
@@ -1853,7 +1861,11 @@ pub fun register_fn_sig(c: *Checker, fn_idx: u32) {
         c.owner_enum = ~0 as u32
     } else if sf.owner_enum != (~0 as u32) {
         var edecl = c.tree.enums.data[sf.owner_enum]
-        saved = enter_type_scope(c, fdecl.module, edecl.type_parameters,
+        var method_type_parameters = fdecl.type_parameters
+        if fdecl.owner_trait != (~0 as u32) {
+            method_type_parameters = edecl.type_parameters
+        }
+        saved = enter_type_scope(c, fdecl.module, method_type_parameters,
                                  sf.arguments.as_slice(),
                                  c.instantiation_depth + 1)
         c.owner_struct = ~0 as u32
