@@ -1,4 +1,4 @@
-// expect-stderr: ambiguous default trait method
+// expect-stderr: ambiguous default trait method `value` for `Broken` from `Left` and `Right`
 
 trait Root {
 }

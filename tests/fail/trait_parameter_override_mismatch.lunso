@@ -1,0 +1,17 @@
+// expect-stderr: trait method parameter type mismatch for `Bad.convert` required by `Converter` at parameter 2: expected `i32`, found `i64`
+
+trait Converter {
+    fun convert(self: *const Self, value: i32): i32
+}
+
+struct Bad: Converter {
+    n: i32
+
+    pub fun convert(self: *const Self, value: i64): i32 {
+        return 0
+    }
+}
+
+fun main(): i32 {
+    return 0
+}

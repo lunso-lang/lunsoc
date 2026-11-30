@@ -168,8 +168,9 @@ fun run_compile(path: []u8, source: []u8, std_dir: []u8, include_dirs: [][]u8, a
     var serr: sema.SemaError
     if !sema_check.check(arena, &prog.tree, &sem, &serr) {
         modules.report(&prog, serr.offset, serr.message)
-        if serr.note_offset != 0 {
-            modules.report_note(&prog, serr.note_offset, serr.note_message)
+        for i in 0..serr.note_count {
+            var note = serr.notes[i]
+            modules.report_note(&prog, note.offset, note.message)
         }
         return 1
     }

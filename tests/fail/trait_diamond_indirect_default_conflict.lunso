@@ -1,4 +1,4 @@
-// expect-stderr: ambiguous default trait method
+// expect-stderr: inheritance path: Both -> Left -> BaseLeft
 
 trait BaseLeft {
     fun value(self: *const Self): i32 {

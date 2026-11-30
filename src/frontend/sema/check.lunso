@@ -42,8 +42,7 @@ pub fun check(arena: *mem.Arena, tree: *Ast, out: *Sema, err: *SemaError): bool 
     c.arena = arena
     c.tree = tree
     c.sema = out
-    c.err.note_offset = NODE_NONE
-    c.err.note_message = ""
+    c.err.note_count = 0
     c.has_error = false
     c.scope_depth = 0
     c.slot_count = 0
@@ -260,8 +259,7 @@ pub fun check(arena: *mem.Arena, tree: *Ast, out: *Sema, err: *SemaError): bool 
         }
         sf_list = out.functions.data
         if c.has_error && sf_list[i].instantiated_at != NODE_NONE {
-            c.err.note_offset = nodes[sf_list[i].instantiated_at].pos
-            c.err.note_message = "generic instantiated here"
+            add_note(&c, nodes[sf_list[i].instantiated_at].pos, "generic instantiated here")
         }
         sf_list[i].slot_count = c.slot_count
         leave_type_scope(&c, saved)

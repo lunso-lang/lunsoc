@@ -1,4 +1,4 @@
-// expect-stderr: ambiguous default trait method
+// expect-stderr: default method `Right.value` declared here
 
 trait Left {
     fun value(self: *const Self): i32 {

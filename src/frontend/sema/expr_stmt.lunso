@@ -815,9 +815,8 @@ fun check_expr(c: *Checker, id: u32, expected: SemaType): SemaType {
                                     if sf.param_types.len == 0 {
                                         res = fail(c, callee, "method must declare a receiver parameter")
                                     } else if (!is_var && cr.count != (sf.param_types.len as u32)) || (is_var && cr.count + 1 < (sf.param_types.len as u32)) {
-                                        c.err.note_offset = fdecls[sf.declaration].name.offset
-                                        c.err.note_message = "function defined here"
                                         res = fail(c, id, "wrong number of function arguments")
+                                        add_note(c, fdecls[sf.declaration].name.offset, "function defined here")
                                     } else {
                                         var ptypes = sf.param_types.as_slice()
                                         var self_t = ptypes[0]
@@ -973,9 +972,8 @@ fun check_expr(c: *Checker, id: u32, expected: SemaType): SemaType {
                             var sf = &fns[fi]
                             var is_var = fdecls[sf.declaration].is_variadic
                             if (!is_var && cr.count - 1 != (sf.param_types.len as u32)) || (is_var && cr.count < (sf.param_types.len as u32)) {
-                                c.err.note_offset = fdecls[sf.declaration].name.offset
-                                c.err.note_message = "function defined here"
                                 res = fail(c, id, "wrong number of function arguments")
+                                add_note(c, fdecls[sf.declaration].name.offset, "function defined here")
                             } else {
                                 var ptypes = sf.param_types.as_slice()
                                 if is_var {

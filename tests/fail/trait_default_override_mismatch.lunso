@@ -1,4 +1,4 @@
-// expect-stderr: trait method return type mismatch
+// expect-stderr: trait method return type mismatch for `Bad.greet` required by `Greeter`: expected `i32`, found `bool`
 
 trait Greeter {
     fun greet(self: *const Self): i32 {

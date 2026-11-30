@@ -1,4 +1,5 @@
 import std.mem
+import std.fmt
 import std.collections.Vec
 import frontend.ast.*
 import frontend.sema.*
@@ -162,6 +163,12 @@ pub fun fail_at(c: *Checker, offset: u32, msg: []u8): SemaType {
     return empty_type()
 }
 
+pub fun add_note(c: *Checker, offset: u32, message: []u8) {
+    if c.err.note_count >= (len(c.err.notes) as u32) { return }
+    c.err.notes[c.err.note_count] = SemaNote { offset: offset, message: message }
+    c.err.note_count += 1
+}
+
 pub fun fail(c: *Checker, id: u32, msg: []u8): SemaType {
     var nodes = c.tree.nodes.as_slice()
     return fail_at(c, nodes[id].pos, msg)
@@ -179,6 +186,89 @@ pub fun add_element(c: *Checker, t: SemaType): u32 {
     var copy_t = t
     c.sema.elements.push(&copy_t)
     return idx
+}
+
+fun write_sema_type_arguments(c: *Checker, b: *fmt.Builder, args: []SemaType) {
+    if len(args) == 0 { return }
+    b.ch('[')
+    for i, arg in args {
+        if i > 0 { b.str(", ") }
+        write_sema_type(c, b, arg)
+    }
+    b.ch(']')
+}
+
+pub fun write_sema_type(c: *Checker, b: *fmt.Builder, t: SemaType) {
+    if is_enum(t) {
+        b.str(span_bytes(c.tree, c.tree.enums.data[t.record - 1].name))
+        return
+    }
+    match t.kind {
+        TypeKind.Invalid => b.str("<invalid>")
+        TypeKind.Void => b.str("void")
+        TypeKind.Bool => b.str("bool")
+        TypeKind.I8 => b.str("i8")
+        TypeKind.I16 => b.str("i16")
+        TypeKind.I32 => b.str("i32")
+        TypeKind.I64 => b.str("i64")
+        TypeKind.U8 => b.str("u8")
+        TypeKind.U16 => b.str("u16")
+        TypeKind.U32 => b.str("u32")
+        TypeKind.U64 => b.str("u64")
+        TypeKind.F32 => b.str("f32")
+        TypeKind.F64 => b.str("f64")
+        TypeKind.Any => b.str("any")
+        TypeKind.Error => b.str("error")
+        TypeKind.Null => b.str("null")
+        TypeKind.Struct => {
+            var sr = &c.sema.records.data[t.record]
+            b.str(span_bytes(c.tree, c.tree.structs.data[sr.declaration].name))
+            write_sema_type_arguments(c, b, sr.arguments.as_slice())
+        }
+        TypeKind.TaggedUnion => {
+            var su = &c.sema.unions.data[t.record]
+            b.str(span_bytes(c.tree, c.tree.enums.data[su.declaration].name))
+            write_sema_type_arguments(c, b, su.arguments.as_slice())
+        }
+        TypeKind.Array => {
+            b.ch('[')
+            b.u64_val(t.length as u64)
+            b.ch(']')
+            write_sema_type(c, b, c.sema.elements.data[t.element_type])
+        }
+        TypeKind.Slice => {
+            b.str("[]")
+            if t.read_only { b.str("const ") }
+            write_sema_type(c, b, c.sema.elements.data[t.element_type])
+        }
+        TypeKind.Pointer => {
+            b.ch('*')
+            if t.read_only { b.str("const ") }
+            write_sema_type(c, b, c.sema.pointees.data[t.pointee])
+        }
+        TypeKind.Result => {
+            b.ch('!')
+            write_sema_type(c, b, c.sema.elements.data[t.element_type])
+        }
+        TypeKind.Func => {
+            var ft = &c.sema.func_types.data[t.record]
+            b.str("fun(")
+            for i, pt in ft.params.as_slice() {
+                if i > 0 { b.str(", ") }
+                write_sema_type(c, b, pt)
+            }
+            b.str("): ")
+            write_sema_type(c, b, ft.result)
+        }
+        else => b.str("<type>")
+    }
+}
+
+pub fun sema_type_text(c: *Checker, t: SemaType): []u8 {
+    var b: fmt.Builder
+    if b.init(c.arena) < 0 { return "<type>" }
+    write_sema_type(c, &b, t)
+    return b.finish()
 }
 
 pub fun same_type(c: *Checker, a: SemaType, b: SemaType): bool {

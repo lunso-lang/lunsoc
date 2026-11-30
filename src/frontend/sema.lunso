@@ -128,11 +128,16 @@ pub struct Sema {
     match_values: Vec[u64]
 }
 
+pub struct SemaNote {
+    offset: u32
+    message: []u8
+}
+
 pub struct SemaError {
     offset: u32
     message: []u8
-    note_offset: u32
-    note_message: []u8
+    notes: [6]SemaNote
+    note_count: u32
 }
 pub fun empty_type(): SemaType {
     return SemaType {

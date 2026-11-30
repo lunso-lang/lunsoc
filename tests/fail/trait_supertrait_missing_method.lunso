@@ -1,4 +1,4 @@
-// expect-stderr: struct does not implement required trait method
+// expect-stderr: struct does not implement required trait method `Root.value` for `Foo`
 
 trait Root {
     fun value(self: *const Self): i32
