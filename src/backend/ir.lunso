@@ -969,6 +969,9 @@ fun lower_unconverted(l: *Lowering, id: u32): u32 {
         AstData.Cast(c) => {
             var val = lower_expression(l, c.expr)
             var src_t = lower_node(l, c.expr).type_info
+            if src_t.kind == TypeKind.Array && info.type_info.kind == TypeKind.Slice {
+                return emit_value(l, IrOp.ArrayView, src_t, val, 0, 0)
+            }
             return emit_value(l, IrOp.Cast, info.type_info, val, src_t.kind as u32, 0)
         }
         AstData.Unary(un) => {

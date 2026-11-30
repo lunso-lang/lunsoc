@@ -240,6 +240,39 @@ fun check_variadic_call_args(c: *Checker, args_first: u32, arg_count: u32, ptype
     }
 }
 
+fun normalize_inference_arg_type(c: *Checker, arg_id: u32, param_ast: u32,
+                                 fdecl: AstFunction, actual: SemaType): SemaType {
+    if actual.kind != TypeKind.Array || actual.element != TypeKind.U8 { return actual }
+    var nodes = c.tree.nodes.as_slice()
+    match nodes[arg_id].data {
+        AstData.String(_) => {}
+        else => return actual
+    }
+    var name = Span { offset: 0, length: 0 }
+    match nodes[param_ast].data {
+        AstData.TypeName(nlen) => name = node_span(c.tree, param_ast, nlen)
+        AstData.Identifier(nlen) => name = node_span(c.tree, param_ast, nlen)
+        else => {}
+    }
+    if name.length == 0 { return actual }
+    var children = c.tree.children.as_slice()
+    var is_direct_parameter = false
+    for var i: u32 = 0; i < fdecl.type_parameters.count; i += 1 {
+        var tp_id = children[fdecl.type_parameters.first + i]
+        if same_span(c.tree, name, node_ident_span(c.tree, tp_id)) {
+            is_direct_parameter = true
+            break
+        }
+    }
+    if !is_direct_parameter { return actual }
+    var result = simple_type(TypeKind.Slice)
+    result.element = TypeKind.U8
+    result.element_type = add_element(c, simple_type(TypeKind.U8))
+    result.element_size = 1
+    result.read_only = true
+    return result
+}
+
 fun infer_method_type_args(c: *Checker, call_id: u32, decl_idx: u32, struct_args: Vec[SemaType], out_args: *Vec[SemaType]): bool {
     var nodes = c.tree.nodes.as_slice()
     var children = c.tree.children.as_slice()
@@ -271,6 +304,7 @@ fun infer_method_type_args(c: *Checker, call_id: u32, decl_idx: u32, struct_args
             AstData.Parameter(par) => pt_id = par.type_node
             else => {}
         }
+        arg_t = normalize_inference_arg_type(c, arg_id, pt_id, fdecl, arg_t)
         unify_param_ast(c, pt_id, arg_t, fdecl, out_args)
     }
     if c.has_error {
@@ -311,6 +345,7 @@ fun infer_function_type_args(c: *Checker, call_id: u32, decl_idx: u32, out_args:
             AstData.Parameter(par) => pt_id = par.type_node
             else => {}
         }
+        arg_t = normalize_inference_arg_type(c, arg_id, pt_id, fdecl, arg_t)
         unify_param_ast(c, pt_id, arg_t, fdecl, out_args)
     }
     if c.has_error {

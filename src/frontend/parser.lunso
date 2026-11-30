@@ -239,7 +239,23 @@ fun parse_type_application(p: *Parser, is_callee: bool, base: u32): u32 {
     return add_node(p, opening, AstData.GenericType(items))
 }
 
-fun bracket_before_initializer(p: *Parser): bool {
+fun is_enum_type_base(p: *Parser, base: u32): bool {
+    var nodes = p.tree.nodes.as_slice()
+    match nodes[base].data {
+        AstData.Identifier(nlen) => {
+            var start = nodes[base].pos
+            var name = p.tree.source[(start as i64)..((start + nlen) as i64)]
+            for e in p.tree.enums.as_slice() {
+                var enum_name = p.tree.source[(e.name.offset as i64)..((e.name.offset + e.name.length) as i64)]
+                if name == enum_name && e.type_parameters.count > 0 { return true }
+            }
+        }
+        else => {}
+    }
+    return false
+}
+
+fun bracket_starts_type_application(p: *Parser, base: u32): bool {
     var look = p.lex
     var depth: u32 = 1
     for depth > 0 {
@@ -253,7 +269,9 @@ fun bracket_before_initializer(p: *Parser): bool {
             depth -= 1
         }
     }
-    return read_token(&look, p.group_depth != 0).kind == lexer.TokenKind.LeftBrace
+    var next = read_token(&look, p.group_depth != 0).kind
+    if next == lexer.TokenKind.LeftBrace { return true }
+    return next == lexer.TokenKind.Dot && is_enum_type_base(p, base)
 }
 
 fun parse_call(p: *Parser, callee: u32): u32 {
@@ -359,7 +377,7 @@ fun parse_postfix(p: *Parser, base_in: u32): u32 {
             base = parse_struct_literal(p, base)
             nodes = p.tree.nodes.as_slice()
         } else if tok.kind == lexer.TokenKind.LeftBracket {
-            if !p.disallow_struct_literal && is_ident_or_member(nodes, base) && bracket_before_initializer(p) {
+            if !p.disallow_struct_literal && is_ident_or_member(nodes, base) && bracket_starts_type_application(p, base) {
                 base = parse_type_application(p, false, base)
                 nodes = p.tree.nodes.as_slice()
                 continue
