@@ -422,6 +422,30 @@ fun check_indirect_call(c: *Checker, call_id: u32, callee_t: SemaType): SemaType
     return ft.result
 }
 
+fun check_builtin_hash_or_eq(c: *Checker, id: u32, app: u32, base_t: SemaType, mbytes: []u8,
+                              cr: NodeRange, children: []u32, out_res: *SemaType): bool {
+    if app != NODE_NONE { return false }
+    if mbytes == "hash" && cr.count == 1 && supports_hash(c, base_t) {
+        node_info(c, id).builtin = SemaBuiltin.Hash
+        *out_res = simple_type(TypeKind.U64)
+        return true
+    }
+    if mbytes == "eq" && cr.count == 2 && supports_eq(c, base_t) {
+        var arg_id = children[cr.first + 1]
+        var arg_t = check_expr(c, arg_id, empty_type())
+        if !c.has_error {
+            if arg_t.kind != TypeKind.Pointer || !same_type(c, c.sema.pointees.data[arg_t.pointee], base_t) {
+                *out_res = fail(c, arg_id, "eq expects pointer to matching type")
+            } else {
+                node_info(c, id).builtin = SemaBuiltin.Eq
+                *out_res = simple_type(TypeKind.Bool)
+            }
+        }
+        return true
+    }
+    return false
+}
+
 fun check_expr(c: *Checker, id: u32, expected: SemaType): SemaType {
     if id == NODE_NONE || c.has_error {
         return empty_type()
@@ -580,24 +604,19 @@ fun check_expr(c: *Checker, id: u32, expected: SemaType): SemaType {
                 } else if find_qualified(c.tree, tid, &q) && q.kind == AstBindingKind.Struct && !q.inaccessible {
                     si = q.index
                 } else {
+                    var tlen: u32 = 0
                     match nodes[tid].data {
-                        AstData.Identifier(tlen) => {
-                            var tspan = node_span(c.tree, tid, tlen)
-                            if span_bytes(c.tree, tspan) == "Self" && c.owner_struct != (~0 as u32) {
-                                si = resolve_self_type(c, tid, false).record
-                            } else {
-                                si = find_struct_idx(c, tspan)
-                            }
-                        }
-                        AstData.TypeName(tlen) => {
-                            var tspan = node_span(c.tree, tid, tlen)
-                            if span_bytes(c.tree, tspan) == "Self" && c.owner_struct != (~0 as u32) {
-                                si = resolve_self_type(c, tid, false).record
-                            } else {
-                                si = find_struct_idx(c, tspan)
-                            }
-                        }
+                        AstData.Identifier(l) => tlen = l
+                        AstData.TypeName(l) => tlen = l
                         else => {}
+                    }
+                    if tlen > 0 {
+                        var tspan = node_span(c.tree, tid, tlen)
+                        if span_bytes(c.tree, tspan) == "Self" && c.owner_struct != (~0 as u32) {
+                            si = resolve_self_type(c, tid, false).record
+                        } else {
+                            si = find_struct_idx(c, tspan)
+                        }
                     }
                 }
             }
@@ -726,23 +745,7 @@ fun check_expr(c: *Checker, id: u32, expected: SemaType): SemaType {
                     var mname = node_span(c.tree, callee, c_mem_len)
                     var mbytes = span_bytes(c.tree, mname)
                     if base_t.kind != TypeKind.Struct && base_t.kind != TypeKind.TaggedUnion && !is_enum(base_t) {
-                        if app == NODE_NONE && mbytes == "hash" && cr.count == 1 && supports_hash(c, base_t) {
-                            var sn = node_info(c, id)
-                            sn.builtin = SemaBuiltin.Hash
-                            res = simple_type(TypeKind.U64)
-                        } else if app == NODE_NONE && mbytes == "eq" && cr.count == 2 && supports_eq(c, base_t) {
-                            var arg_id = children[cr.first + 1]
-                            var arg_t = check_expr(c, arg_id, empty_type())
-                            if !c.has_error {
-                                if arg_t.kind != TypeKind.Pointer || !same_type(c, c.sema.pointees.data[arg_t.pointee], base_t) {
-                                    res = fail(c, arg_id, "eq expects pointer to matching type")
-                                } else {
-                                    var sn = node_info(c, id)
-                                    sn.builtin = SemaBuiltin.Eq
-                                    res = simple_type(TypeKind.Bool)
-                                }
-                            }
-                        } else {
+                        if !check_builtin_hash_or_eq(c, id, app, base_t, mbytes, cr, children, &res) {
                             res = fail(c, callee, "method receiver must be a struct, enum, or pointer to one")
                         }
                     } else {
@@ -780,30 +783,10 @@ fun check_expr(c: *Checker, id: u32, expected: SemaType): SemaType {
                                 } else if app != NODE_NONE {
                                     res = fail(c, app, "method does not take type arguments")
                                 } else {
-                                    if base_t.kind == TypeKind.Struct {
-                                        fi = instantiate_default_trait_method(c, base_t.record, def_mfn)
-                                    } else {
-                                        fi = instantiate_default_enum_trait_method(c, base_t, def_mfn)
-                                    }
+                                    fi = instantiate_default_trait_method(c, base_t, def_mfn)
                                     is_default_trait = true
                                 }
-                            } else if app == NODE_NONE && mbytes == "hash" && cr.count == 1 && supports_hash(c, base_t) {
-                                var sn = node_info(c, id)
-                                sn.builtin = SemaBuiltin.Hash
-                                res = simple_type(TypeKind.U64)
-                            } else if app == NODE_NONE && mbytes == "eq" && cr.count == 2 && supports_eq(c, base_t) {
-                                var arg_id = children[cr.first + 1]
-                                var arg_t = check_expr(c, arg_id, empty_type())
-                                if !c.has_error {
-                                    if arg_t.kind != TypeKind.Pointer || !same_type(c, c.sema.pointees.data[arg_t.pointee], base_t) {
-                                        res = fail(c, arg_id, "eq expects pointer to matching type")
-                                    } else {
-                                        var sn = node_info(c, id)
-                                        sn.builtin = SemaBuiltin.Eq
-                                        res = simple_type(TypeKind.Bool)
-                                    }
-                                }
-                            } else {
+                            } else if !check_builtin_hash_or_eq(c, id, app, base_t, mbytes, cr, children, &res) {
                                 var ct = check_expr(c, callee, empty_type())
                                 if !c.has_error && ct.kind == TypeKind.Func {
                                     res = check_indirect_call(c, id, ct)
