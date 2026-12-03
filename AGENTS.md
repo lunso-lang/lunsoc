@@ -23,7 +23,9 @@ Compilation pipeline: `lexer` -> `parser` -> `modules` -> `sema` -> `ir` -> `qbe
 - `src/frontend/modules.lunso` — Module loader & diagnostics (`load`, `load_with_overlays`, `ModuleProgram`, `ModuleFile`). Resolves `import`s across project, `-I`, and `--std` paths, merges modules into a single AST, and formats Rust-style caret diagnostics (`report`, `report_note`, `print_rust_header`, `print_caret_styled`).
 - `src/frontend/sema.lunso` — Public semantic-analysis model (`Sema`, `SemaType`, `SemaNode`, `SemaError`) and backend-independent type/literal helpers.
 - `src/frontend/sema/context.lunso` — Internal checker state, scopes, node metadata, diagnostics, and name/type lookup primitives.
-- `src/frontend/sema/core.lunso` — Type resolution and layout, `const` evaluation, generic monomorphization, function signatures, and trait checking.
+- `src/frontend/sema/types.lunso` — Type resolution and layout, enum member lookup, generic monomorphization, and function signature registration.
+- `src/frontend/sema/traits.lunso` — Trait resolution, supertrait inheritance, diamond conflict detection, generic bounds, `Eq`/`Hash`, and struct/enum trait checking.
+- `src/frontend/sema/const_eval.lunso` — Compile-time `const` expression evaluation and declaration checking (`eval_const_expr`, `check_const_decl`).
 - `src/frontend/sema/expr_stmt.lunso` — Expression, call, generic-inference, statement, match, and control-flow checking.
 - `src/frontend/sema/check.lunso` — Public `check` orchestrator. Preserves the semantic-analysis pass order from initialization through function-body checking.
 - `src/backend/ir.lunso` — Public mid-level Lunso IR model (`IrModule`, `IrFunction`, `IrInstruction`, `IrOp`).

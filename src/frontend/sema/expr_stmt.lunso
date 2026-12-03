@@ -2,7 +2,9 @@ import std.collections.Vec
 import frontend.ast.*
 import frontend.sema.*
 import frontend.sema.context.*
-import frontend.sema.core.*
+import frontend.sema.types.*
+import frontend.sema.traits.*
+import frontend.sema.const_eval.*
 
 fun check_value(c: *Checker, id: u32, expected: SemaType): SemaType {
     var t = check_expr(c, id, expected)

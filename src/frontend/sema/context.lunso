@@ -39,6 +39,10 @@ pub struct Checker {
     instantiation_depth: u32
     in_defer: bool
     defer_loop_base: u64
+    check_const_decl_fn: fun(*Checker, u32)
+    check_generic_bounds_fn: fun(*Checker, u32, NodeRange, u32, []SemaType): bool
+    check_struct_traits_fn: fun(*Checker, u32)
+    check_union_traits_fn: fun(*Checker, u32)
 }
 
 pub struct TypeScope {

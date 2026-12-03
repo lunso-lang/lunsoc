@@ -3,7 +3,9 @@ import std.collections.Vec
 import frontend.ast.*
 import frontend.sema.*
 import frontend.sema.context.*
-import frontend.sema.core.*
+import frontend.sema.types.*
+import frontend.sema.traits.*
+import frontend.sema.const_eval.*
 import frontend.sema.expr_stmt.*
 
 pub fun check(arena: *mem.Arena, tree: *Ast, out: *Sema, err: *SemaError): bool {
@@ -53,6 +55,10 @@ pub fun check(arena: *mem.Arena, tree: *Ast, out: *Sema, err: *SemaError): bool 
     c.owner_enum = ~0 as u32
     c.type_parameters = NodeRange { first: 0, count: 0 }
     c.instantiation_depth = 0
+    c.check_const_decl_fn = check_const_decl
+    c.check_generic_bounds_fn = check_generic_bounds
+    c.check_struct_traits_fn = check_struct_traits
+    c.check_union_traits_fn = check_union_traits
     c.locals.init(arena, 64)
     c.loops.init(arena, 8)
 
