@@ -93,6 +93,7 @@ pub struct SemaRecord {
     auto_eq: bool
     auto_hash: bool
     auto_ord: bool
+    display_fn: u32
     fields: Vec[SemaNode]
     arguments: Vec[SemaType]
 }
@@ -109,6 +110,7 @@ pub struct SemaUnion {
     auto_eq: bool
     auto_hash: bool
     auto_ord: bool
+    display_fn: u32
     variants: Vec[SemaUnionVariant]
     arguments: Vec[SemaType]
 }

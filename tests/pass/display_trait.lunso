@@ -1,0 +1,66 @@
+// expect-exit: 0
+// expect-stdout: Point(3, 4)\nVal(42)\nRed\nBox(Point(1, 2))\n
+// lunsoc-only
+
+import std.fmt
+import std.io
+import std.mem
+
+struct Point : Display {
+    x: i32
+    y: i32
+
+    pub fun fmt(self: *const Self, b: *fmt.Builder) {
+        b.str("Point(").i64_val(self.x as i64).str(", ").i64_val(self.y as i64).str(")")
+    }
+}
+
+enum Value : Display {
+    None,
+    Int(i64),
+
+    pub fun fmt(self: *const Self, b: *fmt.Builder) {
+        match *self {
+            Value.None => b.str("None")
+            Value.Int(n) => b.str("Val(").i64_val(n).str(")")
+        }
+    }
+}
+
+enum Color : u8, Display {
+    Red,
+    Blue,
+
+    pub fun fmt(self: *const Self, b: *fmt.Builder) {
+        match *self {
+            Color.Red => b.str("Red")
+            Color.Blue => b.str("Blue")
+        }
+    }
+}
+
+struct Box[T: Display] : Display {
+    val: T
+
+    pub fun fmt(self: *const Self, b: *fmt.Builder) {
+        b.str("Box(")
+        var arena: mem.Arena
+        if arena.init(256) == 0 {
+            b.str(fmt.format(&arena, "{}", self.val))
+            arena.deinit()
+        }
+        b.str(")")
+    }
+}
+
+fun main(): i32 {
+    var p = Point { x: 3, y: 4 }
+    var v = Value.Int(42)
+    var c = Color.Red
+    var bx = Box[Point] { val: Point { x: 1, y: 2 } }
+    io.printfln("{}", p)
+    io.printfln("{}", v)
+    io.printfln("{}", c)
+    io.printfln("{}", bx)
+    return 0
+}

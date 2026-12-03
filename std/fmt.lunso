@@ -249,7 +249,15 @@ pub struct Builder {
     }
 }
 
+ext fun __lunso_display_fn(idx: u64): fun(*const u8, *Builder)
+
 fun write_any(b: *Builder, a: any) {
+    var disp = a.tag >> 16
+    if disp != 0 {
+        var fmt_fn = __lunso_display_fn(disp)
+        fmt_fn(a.ptr, b)
+        return
+    }
     var k = a.tag & 255
     var ek = (a.tag >> 8) & 255
     match k {

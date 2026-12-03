@@ -415,6 +415,7 @@ pub fun lower(arena: *mem.Arena, tree: *Ast, sem: *Sema, out: *IrModule): bool {
     if out.parameters.init(arena, 32) < 0 { return false }
     if out.instructions.init(arena, 256) < 0 { return false }
     if out.arguments.init(arena, 64) < 0 { return false }
+    if out.display_fns.init(arena, 8) < 0 { return false }
 
     var structs = tree.structs.as_slice()
     var recs = sem.records.as_slice()

@@ -74,6 +74,7 @@ pub fun check(arena: *mem.Arena, tree: *Ast, out: *Sema, err: *SemaError): bool 
             auto_eq: false,
             auto_hash: false,
             auto_ord: false,
+            display_fn: ~0 as u32,
             fields: Vec[SemaNode] { arena: arena },
             arguments: Vec[SemaType] { arena: arena },
         }
@@ -89,6 +90,7 @@ pub fun check(arena: *mem.Arena, tree: *Ast, out: *Sema, err: *SemaError): bool 
             auto_eq: false,
             auto_hash: false,
             auto_ord: false,
+            display_fn: ~0 as u32,
             variants: Vec[SemaUnionVariant] { arena: arena },
             arguments: Vec[SemaType] { arena: arena },
         }

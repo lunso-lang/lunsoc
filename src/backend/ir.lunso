@@ -90,5 +90,6 @@ pub struct IrModule {
     parameters: Vec[SemaType]
     instructions: Vec[IrInstruction]
     arguments: Vec[u32]
+    display_fns: Vec[u32]
 }
 

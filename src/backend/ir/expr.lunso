@@ -1074,6 +1074,41 @@ pub fun lower_expression(l: *Lowering, id: u32): u32 {
         } else if orig_t.kind == TypeKind.Pointer {
             tag |= (l.sem.pointees.data[orig_t.pointee].kind as u32) << 8
         }
+        var disp_fn = ~0 as u32
+        if orig_t.kind == TypeKind.Struct {
+            disp_fn = l.sem.records.data[orig_t.record].display_fn
+        } else if orig_t.kind == TypeKind.TaggedUnion {
+            disp_fn = l.sem.unions.data[orig_t.record].display_fn
+        } else if is_enum(orig_t) {
+            var edecl_idx = orig_t.record - 1
+            if l.tree.enums.data[edecl_idx].traits.count > 0 {
+                var fdecls = l.tree.functions.as_slice()
+                var fns = l.sem.functions.as_slice()
+                for fi, sf in fns {
+                    var fd = fdecls[sf.declaration]
+                    if fd.owner_enum == edecl_idx &&
+                       l.tree.source[(fd.name.offset as i64)..((fd.name.offset + fd.name.length) as i64)] == "fmt" {
+                        disp_fn = fi as u32
+                        break
+                    }
+                }
+            }
+        }
+        if disp_fn != (~0 as u32) {
+            var disp_id: u32 = 0
+            var dfns = l.mod.display_fns.as_slice()
+            for di, existing in dfns {
+                if existing == disp_fn {
+                    disp_id = (di as u32) + 1
+                    break
+                }
+            }
+            if disp_id == 0 {
+                l.mod.display_fns.push(&disp_fn)
+                disp_id = l.mod.display_fns.len as u32
+            }
+            tag |= (disp_id << 16)
+        }
         val = emit_value(l, IrOp.MakeAny, simple_type(TypeKind.Any), val, tag, 0)
     }
     if info.result_wrap == 1 {
