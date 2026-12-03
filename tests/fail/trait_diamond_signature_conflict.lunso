@@ -1,0 +1,24 @@
+// expect-stderr: conflicting trait method signatures
+
+trait Left {
+    fun value(self: *const Self): i32
+}
+
+trait Right {
+    fun value(self: *const Self): u64
+}
+
+trait Both: Left + Right {
+}
+
+struct Broken: Both {
+    n: i32
+
+    pub fun value(self: *const Self): i32 {
+        return self.n
+    }
+}
+
+fun main(): i32 {
+    return 0
+}

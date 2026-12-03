@@ -61,7 +61,7 @@ fun write_symbol(out: *Vec[u8], mod: *ir.IrModule, index: u32) {
     var fns = mod.functions.as_slice()
     var f = fns[index]
     push_byte(out, '$')
-    if f.specialization || (mod.module_count > 1 && !f.external && !entry_symbol(mod, f)) {
+    if f.specialization || f.is_method || (mod.module_count > 1 && !f.external && !entry_symbol(mod, f)) {
         push_str(out, ".lunso.fn.")
         push_u32(out, index)
         push_byte(out, '.')

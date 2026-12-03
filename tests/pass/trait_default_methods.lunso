@@ -1,0 +1,88 @@
+// expect-exit: 0
+// lunsoc-only
+
+pub trait Scorable {
+    fun score(self: *const Self): i32
+
+    fun double_score(self: *const Self): i32 {
+        return self.score() * 2
+    }
+
+    fun quad_score(self: *const Self): i32 {
+        return self.double_score() * 2
+    }
+
+    fun bonus_score(self: *const Self, bonus: i32): i32 {
+        return self.score() + bonus
+    }
+}
+
+pub trait Counter {
+    fun add(self: *Self, n: i32)
+
+    fun add_twice(self: *Self, n: i32) {
+        self.add(n)
+        self.add(n)
+    }
+}
+
+struct Basic : Scorable, Counter {
+    val: i32
+
+    pub fun score(self: *const Self): i32 {
+        return self.val
+    }
+
+    pub fun add(self: *Self, n: i32) {
+        self.val += n
+    }
+}
+
+struct Override : Scorable {
+    val: i32
+
+    pub fun score(self: *const Self): i32 {
+        return self.val
+    }
+
+    pub fun double_score(self: *const Self): i32 {
+        return self.val * 3
+    }
+}
+
+struct Box[T] : Scorable {
+    item: T
+    weight: i32
+
+    pub fun score(self: *const Self): i32 {
+        return self.weight
+    }
+}
+
+fun get_quad[T: Scorable](x: *const T): i32 {
+    return x.quad_score()
+}
+
+fun main(): i32 {
+    var b = Basic { val: 5 }
+    if b.score() != 5 { return 1 }
+    if b.double_score() != 10 { return 2 }
+    if b.quad_score() != 20 { return 3 }
+    if b.bonus_score(7) != 12 { return 4 }
+
+    b.add_twice(3)
+    if b.score() != 11 { return 5 }
+    if get_quad(&b) != 44 { return 6 }
+
+    var o = Override { val: 5 }
+    if o.double_score() != 15 { return 7 }
+    if o.quad_score() != 30 { return 8 }
+    if get_quad(&o) != 30 { return 9 }
+
+    var bi = Box[i32] { item: 1, weight: 8 }
+    var bu = Box[u64] { item: 2, weight: 9 }
+    if bi.double_score() != 16 { return 10 }
+    if bu.quad_score() != 36 { return 11 }
+
+    return 0
+}

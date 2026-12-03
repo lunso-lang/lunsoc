@@ -1,0 +1,21 @@
+pub trait Root {
+    fun root_value(self: *const Self): i32
+
+    fun root_default(self: *const Self): i32 {
+        return self.root_value() + 1
+    }
+}
+
+pub trait Child: Root {
+    fun child_default(self: *const Self): i32 {
+        return self.root_default() * 2
+    }
+}
+
+pub fun root_bound[T: Root](value: *const T): i32 {
+    return value.root_default()
+}
+
+pub struct RootBox[T: Root] {
+    item: T
+}

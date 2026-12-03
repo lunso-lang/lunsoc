@@ -2,6 +2,22 @@
 
 All notable changes to `lunsoc` are documented in this file.
 
+## [0.6.4] - 2026-12-03
+
+### Added
+- **Traits**: default trait method implementations (with per-struct override support), supertraits, and diamond method conflict detection.
+- **Enums**: methods and custom traits on `enum` / tagged unions.
+- **Diagnostics**: enriched trait error reporting (missing methods, signature mismatches, diamond conflicts).
+- **Documentation**: added project map to `AGENTS.md`.
+
+### Changed
+- **Compiler architecture**: split `src/frontend/sema.lunso` into `src/frontend/sema/{context,core,expr_stmt,check}.lunso` and `src/backend/ir.lunso` into `src/backend/ir/{context,expr,lower,print}.lunso`.
+- Removed legacy C bootstrap references.
+
+### Fixed
+- Fixed `enum` method receivers and generic method handling.
+- Enabled and repaired hidden runtime test coverage in `tests/pass/`.
+
 ## [0.6.3] - 2026-11-28
 
 ### Added

@@ -1,4 +1,4 @@
-// exit: 0
+// expect-exit: 0
 
 import std.mem
 import std.collections.HashMap

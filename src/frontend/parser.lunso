@@ -239,7 +239,23 @@ fun parse_type_application(p: *Parser, is_callee: bool, base: u32): u32 {
     return add_node(p, opening, AstData.GenericType(items))
 }
 
-fun bracket_before_initializer(p: *Parser): bool {
+fun is_enum_type_base(p: *Parser, base: u32): bool {
+    var nodes = p.tree.nodes.as_slice()
+    match nodes[base].data {
+        AstData.Identifier(nlen) => {
+            var start = nodes[base].pos
+            var name = p.tree.source[(start as i64)..((start + nlen) as i64)]
+            for e in p.tree.enums.as_slice() {
+                var enum_name = p.tree.source[(e.name.offset as i64)..((e.name.offset + e.name.length) as i64)]
+                if name == enum_name && e.type_parameters.count > 0 { return true }
+            }
+        }
+        else => {}
+    }
+    return false
+}
+
+fun bracket_starts_type_application(p: *Parser, base: u32): bool {
     var look = p.lex
     var depth: u32 = 1
     for depth > 0 {
@@ -253,7 +269,9 @@ fun bracket_before_initializer(p: *Parser): bool {
             depth -= 1
         }
     }
-    return read_token(&look, p.group_depth != 0).kind == lexer.TokenKind.LeftBrace
+    var next = read_token(&look, p.group_depth != 0).kind
+    if next == lexer.TokenKind.LeftBrace { return true }
+    return next == lexer.TokenKind.Dot && is_enum_type_base(p, base)
 }
 
 fun parse_call(p: *Parser, callee: u32): u32 {
@@ -359,7 +377,7 @@ fun parse_postfix(p: *Parser, base_in: u32): u32 {
             base = parse_struct_literal(p, base)
             nodes = p.tree.nodes.as_slice()
         } else if tok.kind == lexer.TokenKind.LeftBracket {
-            if !p.disallow_struct_literal && is_ident_or_member(nodes, base) && bracket_before_initializer(p) {
+            if !p.disallow_struct_literal && is_ident_or_member(nodes, base) && bracket_starts_type_application(p, base) {
                 base = parse_type_application(p, false, base)
                 nodes = p.tree.nodes.as_slice()
                 continue
@@ -1020,6 +1038,8 @@ fun parse_function(p: *Parser, public: bool): u32 {
         body: body,
         module: p.module,
         owner_struct: ~0 as u32,
+        owner_enum: ~0 as u32,
+        owner_trait: ~0 as u32,
         public: public,
         is_variadic: is_variadic,
     }
@@ -1055,9 +1075,24 @@ fun is_int_backing_tok(p: *Parser, tok: lexer.Token): bool {
     return false
 }
 
+fun parse_supertrait_list(p: *Parser): ast.NodeRange {
+    var mark = p.pending.len
+    for !p.has_error {
+        push_child(p, parse_type_name(p))
+        if !match_tok(p, lexer.TokenKind.Plus) {
+            break
+        }
+    }
+    return finish_children(p, mark)
+}
+
 fun parse_trait(p: *Parser, public: bool): u32 {
     var kw = expect_tok(p, lexer.TokenKind.Trait, "expected 'trait'")
     var name = expect_tok(p, lexer.TokenKind.Identifier, "expected a trait name")
+    var supertraits = ast.NodeRange { first: 0, count: 0 }
+    if match_tok(p, lexer.TokenKind.Colon) {
+        supertraits = parse_supertrait_list(p)
+    }
     expect_tok(p, lexer.TokenKind.LeftBrace, "expected '{' after trait name")
     var mark = p.pending.len
     for !p.has_error && is_separator(p.current.kind) {
@@ -1088,6 +1123,8 @@ fun parse_trait(p: *Parser, public: bool): u32 {
             body: body,
             module: p.module,
             owner_struct: ~0 as u32,
+            owner_enum: ~0 as u32,
+            owner_trait: p.tree.traits.len as u32,
             public: mpub,
             is_variadic: is_variadic,
         }
@@ -1104,6 +1141,7 @@ fun parse_trait(p: *Parser, public: bool): u32 {
     expect_tok(p, lexer.TokenKind.RightBrace, "expected '}' to end trait")
     var tr = ast.AstTrait {
         name: source_span(p, name),
+        supertraits: supertraits,
         methods: finish_children(p, mark),
         module: p.module,
         public: public,
@@ -1211,12 +1249,49 @@ fun parse_enum(p: *Parser, public: bool): u32 {
     }
     expect_tok(p, lexer.TokenKind.LeftBrace, "expected '{' after enum header")
 
+    var enum_idx = p.tree.enums.len as u32
     var has_any_payload = false
     var mark = p.pending.len
     for !p.has_error && is_separator(p.current.kind) {
         advance(p)
     }
     for !p.has_error && p.current.kind != lexer.TokenKind.RightBrace && p.current.kind != lexer.TokenKind.Eof {
+        if p.current.kind == lexer.TokenKind.Pub || p.current.kind == lexer.TokenKind.Fun {
+            var m_pub = match_tok(p, lexer.TokenKind.Pub)
+            var fn_node = parse_function(p, m_pub)
+            if !p.has_error {
+                var fn_idx: u32 = 0
+                match p.tree.nodes.data[fn_node].data {
+                    AstData.Function(fi) => fn_idx = fi
+                    else => {}
+                }
+                p.tree.functions.data[fn_idx].owner_enum = enum_idx
+                if type_params.count > 0 {
+                    var own_tp = p.tree.functions.data[fn_idx].type_parameters
+                    if own_tp.count == 0 {
+                        p.tree.functions.data[fn_idx].type_parameters = type_params
+                    } else {
+                        var first_tp = p.tree.children.len as u32
+                        for var ti: u32 = 0; ti < type_params.count; ti += 1 {
+                            var cid = p.tree.children.data[type_params.first + ti]
+                            p.tree.children.push(&cid)
+                        }
+                        for var ti: u32 = 0; ti < own_tp.count; ti += 1 {
+                            var cid = p.tree.children.data[own_tp.first + ti]
+                            p.tree.children.push(&cid)
+                        }
+                        p.tree.functions.data[fn_idx].type_parameters = ast.NodeRange {
+                            first: first_tp,
+                            count: type_params.count + own_tp.count,
+                        }
+                    }
+                }
+            }
+            for !p.has_error && is_separator(p.current.kind) {
+                advance(p)
+            }
+            continue
+        }
         var member = expect_tok(p, lexer.TokenKind.Identifier, "expected an enum member name")
         var val = ast.NODE_NONE
         var has_case_payload = false

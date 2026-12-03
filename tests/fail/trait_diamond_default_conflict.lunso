@@ -1,0 +1,27 @@
+// expect-stderr: ambiguous default trait method `value` for `Broken` from `Left` and `Right`
+
+trait Root {
+}
+
+trait Left: Root {
+    fun value(self: *const Self): i32 {
+        return 1
+    }
+}
+
+trait Right: Root {
+    fun value(self: *const Self): i32 {
+        return 2
+    }
+}
+
+trait Both: Left + Right {
+}
+
+struct Broken: Both {
+    n: i32
+}
+
+fun main(): i32 {
+    return 0
+}

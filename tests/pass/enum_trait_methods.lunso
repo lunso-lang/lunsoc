@@ -1,0 +1,153 @@
+// expect-exit: 0
+// lunsoc-only
+
+pub trait Scorable {
+    fun score(self: *const Self): i32
+
+    fun doubled(self: *const Self): i32 {
+        return self.score() * 2
+    }
+}
+
+pub trait Advanced: Scorable {
+    fun quadrupled(self: *const Self): i32 {
+        return self.doubled() * 2
+    }
+}
+
+enum State: u8, Advanced {
+    Off,
+    On,
+
+    pub fun score(self: *const Self): i32 {
+        if *self == State.On { return 5 }
+        return 2
+    }
+
+    pub fun toggle(self: *Self) {
+        if *self == State.On {
+            *self = State.Off
+        } else {
+            *self = State.On
+        }
+    }
+
+    pub fun value_score(self: Self): i32 {
+        return (self as i32) + 10
+    }
+
+    pub fun identity[U](self: *const Self, value: U): U {
+        return value
+    }
+}
+
+const CONST_STATE: State = State.On
+
+enum Override: Scorable {
+    Empty,
+
+    pub fun score(self: *const Self): i32 {
+        return 3
+    }
+
+    pub fun doubled(self: *const Self): i32 {
+        return self.score() + 4
+    }
+}
+
+enum Value[T]: Advanced {
+    None,
+    Number(T),
+
+    pub fun score(self: *const Self): i32 {
+        match *self {
+            Value.None => return 3
+            Value.Number(_) => return 7
+        }
+    }
+
+    pub fun clone(self: *const Self): Self {
+        return *self
+    }
+
+    pub fun value_score(self: Self): i32 {
+        match self {
+            Value.None => return 30
+            Value.Number(_) => return 70
+        }
+    }
+
+    pub fun clear(self: *Self) {
+        *self = Value.None
+    }
+
+    pub fun convert[U](self: *const Self, value: U): U {
+        return value
+    }
+}
+
+fun evaluate[T: Advanced](value: *const T): i32 {
+    return value.quadrupled()
+}
+
+fun main(): i32 {
+    var state = State.Off
+    if state.score() != 2 { return 1 }
+    if state.doubled() != 4 { return 2 }
+    if state.quadrupled() != 8 { return 3 }
+    if evaluate(&state) != 8 { return 4 }
+
+    state.toggle()
+    if state != State.On { return 5 }
+    if state.score() != 5 { return 6 }
+    if state.value_score() != 11 { return 7 }
+
+    var state_ptr: *State = &state
+    state_ptr.toggle()
+    if state != State.Off { return 8 }
+    if state_ptr.value_score() != 10 { return 9 }
+    var const_ptr: *const State = &state
+    if const_ptr.quadrupled() != 8 { return 10 }
+    if const_ptr.value_score() != 10 { return 11 }
+    if State.On.score() != 5 { return 12 }
+
+    var override = Override.Empty
+    if override.score() != 3 { return 13 }
+    if override.doubled() != 7 { return 14 }
+
+    var number: Value[i32] = Value.Number(42)
+    if number.score() != 7 { return 15 }
+    if number.doubled() != 14 { return 16 }
+    if number.quadrupled() != 28 { return 17 }
+    if evaluate(&number) != 28 { return 18 }
+    if number.value_score() != 70 { return 19 }
+    var number_ptr: *Value[i32] = &number
+    if number_ptr.value_score() != 70 { return 20 }
+
+    var copy = number.clone()
+    match copy {
+        Value.Number(n) => {
+            if n != 42 { return 21 }
+        }
+        else => return 22
+    }
+
+    var empty: Value[u64] = Value.None
+    if empty.score() != 3 { return 23 }
+    if evaluate(&empty) != 12 { return 24 }
+    if empty.value_score() != 30 { return 25 }
+
+    var mutable: Value[i32] = Value.Number(9)
+    var mutable_ptr: *Value[i32] = &mutable
+    mutable_ptr.clear()
+    match mutable {
+        Value.None => {}
+        else => return 26
+    }
+
+    if CONST_STATE.score() != 5 { return 27 }
+    if state.identity(77 as i64) != 77 { return 28 }
+    if number.convert(123 as i64) != 123 { return 29 }
+
+    return 0
+}

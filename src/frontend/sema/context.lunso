@@ -1,0 +1,449 @@
+import std.mem
+import std.fmt
+import std.collections.Vec
+import frontend.ast.*
+import frontend.sema.*
+
+pub struct LocalVar {
+    name: Span
+    slot: u32
+    type_info: SemaType
+    is_const: bool
+    const_idx: u32
+    depth: u32
+}
+
+pub struct LoopEntry {
+    label: Span
+    has_break: bool
+}
+
+pub struct Checker {
+    arena: *mem.Arena
+    tree: *Ast
+    sema: *Sema
+    err: SemaError
+    has_error: bool
+    locals: Vec[LocalVar]
+    loops: Vec[LoopEntry]
+    scope_depth: u32
+    slot_count: u32
+    current_return: SemaType
+    current_fn_idx: u32
+    recursion_depth: u32
+    module: u32
+    owner_struct: u32
+    owner_enum: u32
+    type_parameters: NodeRange
+    type_arguments: []SemaType
+    instantiation_depth: u32
+    in_defer: bool
+    defer_loop_base: u64
+}
+
+pub struct TypeScope {
+    parameters: NodeRange
+    arguments: []SemaType
+    module: u32
+    owner_struct: u32
+    owner_enum: u32
+    instantiation_depth: u32
+}
+
+pub fun enter_type_scope(c: *Checker, module: u32, params: NodeRange, args: []SemaType, depth: u32): TypeScope {
+    var saved = TypeScope {
+        parameters: c.type_parameters,
+        arguments: c.type_arguments,
+        module: c.module,
+        owner_struct: c.owner_struct,
+        owner_enum: c.owner_enum,
+        instantiation_depth: c.instantiation_depth,
+    }
+    c.type_parameters = params
+    c.type_arguments = args
+    c.module = module
+    c.instantiation_depth = depth
+    return saved
+}
+
+pub fun leave_type_scope(c: *Checker, saved: TypeScope) {
+    c.type_parameters = saved.parameters
+    c.type_arguments = saved.arguments
+    c.module = saved.module
+    c.owner_struct = saved.owner_struct
+    c.owner_enum = saved.owner_enum
+    c.instantiation_depth = saved.instantiation_depth
+}
+
+pub fun node_info(c: *Checker, id: u32): *SemaNode {
+    if c.current_fn_idx < (c.sema.functions.len as u32) {
+        var f = &c.sema.functions.data[c.current_fn_idx]
+        if f.nodes.len > 0 {
+            var fdecls = c.tree.functions.as_slice()
+            var first = fdecls[f.declaration].nodes.first
+            return &f.nodes.data[id - first]
+        }
+    }
+    return &c.sema.nodes.data[id]
+}
+
+pub fun type_alignment(c: *Checker, t: SemaType): u32 {
+    if t.kind == TypeKind.Array {
+        var elems = c.sema.elements.as_slice()
+        return type_alignment(c, elems[t.element_type])
+    }
+    if t.kind == TypeKind.Struct {
+        var recs = c.sema.records.data
+        return recs[t.record].alignment
+    }
+    if t.kind == TypeKind.TaggedUnion {
+        var uns = c.sema.unions.data
+        return uns[t.record].alignment
+    }
+    if t.kind == TypeKind.Slice || t.kind == TypeKind.Any {
+        return 8
+    }
+    if t.kind == TypeKind.Result {
+        var elems = c.sema.elements.as_slice()
+        var al = type_alignment(c, elems[t.element_type])
+        if al < 8 { al = 8 }
+        return al
+    }
+    var sz = scalar_size(t.kind)
+    if sz == 0 {
+        return 1
+    }
+    return sz
+}
+
+pub fun span_bytes(tree: *Ast, s: Span): []u8 {
+    if s.length == 0 {
+        return ""
+    }
+    var start = s.offset as i64
+    var end = (s.offset + s.length) as i64
+    return tree.source[start..end]
+}
+
+pub fun node_span(tree: *Ast, id: u32, length: u32): Span {
+    var nodes = tree.nodes.as_slice()
+    return Span { offset: nodes[id].pos, length: length }
+}
+
+pub fun node_ident_span(tree: *Ast, id: u32): Span {
+    var nodes = tree.nodes.as_slice()
+    var l: u32 = 0
+    match nodes[id].data {
+        AstData.Identifier(n) => l = n
+        AstData.TypeParam(tp) => l = tp.name_length
+        AstData.TypeName(n) => l = n
+        AstData.Field(f) => l = f.name_length
+        AstData.Parameter(p) => l = p.name_length
+        AstData.EnumCase(ec) => l = ec.name_length
+        AstData.StructFieldInit(fi) => l = fi.name_length
+        AstData.Integer(n) => l = n
+        AstData.Float(n) => l = n
+        AstData.String(n) => l = n
+        AstData.Break(n) => l = n
+        AstData.Continue(n) => l = n
+        else => {}
+    }
+    return Span { offset: nodes[id].pos, length: l }
+}
+
+pub fun same_span(tree: *Ast, a: Span, b: Span): bool {
+    return span_bytes(tree, a) == span_bytes(tree, b)
+}
+
+pub fun fail_at(c: *Checker, offset: u32, msg: []u8): SemaType {
+    if !c.has_error {
+        c.has_error = true
+        c.err = SemaError { offset: offset, message: msg }
+    }
+    return empty_type()
+}
+
+pub fun add_note(c: *Checker, offset: u32, message: []u8) {
+    if c.err.note_count >= (len(c.err.notes) as u32) { return }
+    c.err.notes[c.err.note_count] = SemaNote { offset: offset, message: message }
+    c.err.note_count += 1
+}
+
+pub fun fail(c: *Checker, id: u32, msg: []u8): SemaType {
+    var nodes = c.tree.nodes.as_slice()
+    return fail_at(c, nodes[id].pos, msg)
+}
+
+pub fun add_pointee(c: *Checker, t: SemaType): u32 {
+    var idx = c.sema.pointees.len as u32
+    var copy_t = t
+    c.sema.pointees.push(&copy_t)
+    return idx
+}
+
+pub fun add_element(c: *Checker, t: SemaType): u32 {
+    var idx = c.sema.elements.len as u32
+    var copy_t = t
+    c.sema.elements.push(&copy_t)
+    return idx
+}
+
+fun write_sema_type_arguments(c: *Checker, b: *fmt.Builder, args: []SemaType) {
+    if len(args) == 0 { return }
+    b.ch('[')
+    for i, arg in args {
+        if i > 0 { b.str(", ") }
+        write_sema_type(c, b, arg)
+    }
+    b.ch(']')
+}
+
+pub fun write_sema_type(c: *Checker, b: *fmt.Builder, t: SemaType) {
+    if is_enum(t) {
+        b.str(span_bytes(c.tree, c.tree.enums.data[t.record - 1].name))
+        return
+    }
+    match t.kind {
+        TypeKind.Invalid => b.str("<invalid>")
+        TypeKind.Void => b.str("void")
+        TypeKind.Bool => b.str("bool")
+        TypeKind.I8 => b.str("i8")
+        TypeKind.I16 => b.str("i16")
+        TypeKind.I32 => b.str("i32")
+        TypeKind.I64 => b.str("i64")
+        TypeKind.U8 => b.str("u8")
+        TypeKind.U16 => b.str("u16")
+        TypeKind.U32 => b.str("u32")
+        TypeKind.U64 => b.str("u64")
+        TypeKind.F32 => b.str("f32")
+        TypeKind.F64 => b.str("f64")
+        TypeKind.Any => b.str("any")
+        TypeKind.Error => b.str("error")
+        TypeKind.Null => b.str("null")
+        TypeKind.Struct => {
+            var sr = &c.sema.records.data[t.record]
+            b.str(span_bytes(c.tree, c.tree.structs.data[sr.declaration].name))
+            write_sema_type_arguments(c, b, sr.arguments.as_slice())
+        }
+        TypeKind.TaggedUnion => {
+            var su = &c.sema.unions.data[t.record]
+            b.str(span_bytes(c.tree, c.tree.enums.data[su.declaration].name))
+            write_sema_type_arguments(c, b, su.arguments.as_slice())
+        }
+        TypeKind.Array => {
+            b.ch('[')
+            b.u64_val(t.length as u64)
+            b.ch(']')
+            write_sema_type(c, b, c.sema.elements.data[t.element_type])
+        }
+        TypeKind.Slice => {
+            b.str("[]")
+            if t.read_only { b.str("const ") }
+            write_sema_type(c, b, c.sema.elements.data[t.element_type])
+        }
+        TypeKind.Pointer => {
+            b.ch('*')
+            if t.read_only { b.str("const ") }
+            write_sema_type(c, b, c.sema.pointees.data[t.pointee])
+        }
+        TypeKind.Result => {
+            b.ch('!')
+            write_sema_type(c, b, c.sema.elements.data[t.element_type])
+        }
+        TypeKind.Func => {
+            var ft = &c.sema.func_types.data[t.record]
+            b.str("fun(")
+            for i, pt in ft.params.as_slice() {
+                if i > 0 { b.str(", ") }
+                write_sema_type(c, b, pt)
+            }
+            b.str("): ")
+            write_sema_type(c, b, ft.result)
+        }
+        else => b.str("<type>")
+    }
+}
+
+pub fun sema_type_text(c: *Checker, t: SemaType): []u8 {
+    var b: fmt.Builder
+    if b.init(c.arena) < 0 { return "<type>" }
+    write_sema_type(c, &b, t)
+    return b.finish()
+}
+
+pub fun same_type(c: *Checker, a: SemaType, b: SemaType): bool {
+    if a.kind != b.kind {
+        return false
+    }
+    if a.kind == TypeKind.Func {
+        var fa = &c.sema.func_types.data[a.record]
+        var fb = &c.sema.func_types.data[b.record]
+        if fa.params.len != fb.params.len || !same_type(c, fa.result, fb.result) {
+            return false
+        }
+        for var i: u64 = 0; i < fa.params.len; i += 1 {
+            if !same_type(c, fa.params.data[i], fb.params.data[i]) {
+                return false
+            }
+        }
+        return true
+    }
+    if a.record != b.record {
+        return false
+    }
+    if a.kind == TypeKind.Pointer {
+        if a.read_only != b.read_only {
+            return false
+        }
+        var pts = c.sema.pointees.as_slice()
+        return same_type(c, pts[a.pointee], pts[b.pointee])
+    }
+    if a.kind == TypeKind.Array || a.kind == TypeKind.Slice || a.kind == TypeKind.Result {
+        if a.kind == TypeKind.Array && a.length != b.length {
+            return false
+        }
+        var elems = c.sema.elements.as_slice()
+        return same_type(c, elems[a.element_type], elems[b.element_type])
+    }
+    return true
+}
+
+pub fun can_widen_num(src: TypeKind, dst: TypeKind): bool {
+    if src == dst { return true }
+    if is_signed(src) && is_signed(dst) {
+        return scalar_size(src) < scalar_size(dst)
+    }
+    if is_unsigned(src) && is_unsigned(dst) {
+        return scalar_size(src) < scalar_size(dst)
+    }
+    if is_unsigned(src) && is_signed(dst) {
+        return scalar_size(src) < scalar_size(dst)
+    }
+    return src == TypeKind.F32 && dst == TypeKind.F64
+}
+
+pub fun common_numeric_type(a: TypeKind, b: TypeKind): TypeKind {
+    if a == b { return a }
+    if is_float(a) && is_float(b) { return TypeKind.F64 }
+    if is_integer(a) && is_integer(b) {
+        if is_signed(a) == is_signed(b) {
+            if scalar_size(a) > scalar_size(b) { return a }
+            return b
+        }
+        var u = a
+        var s = b
+        if is_signed(a) {
+            u = b
+            s = a
+        }
+        if scalar_size(s) > scalar_size(u) { return s }
+        if scalar_size(u) < 8 {
+            if scalar_size(u) == 1 { return TypeKind.I16 }
+            if scalar_size(u) == 2 { return TypeKind.I32 }
+            return TypeKind.I64
+        }
+    }
+    return TypeKind.Invalid
+}
+
+fun find_in_module(c: *Checker, name: Span, kind: AstBindingKind): u32 {
+    if (c.module as u64) >= c.tree.modules.len {
+        return ~0 as u32
+    }
+    var bs = (c.tree.modules.data[c.module].bindings).as_slice()
+    var target = span_bytes(c.tree, name)
+    for b in bs {
+        if b.kind == kind && b.name == target {
+            return b.index
+        }
+    }
+    return ~0 as u32
+}
+
+pub fun find_struct_idx(c: *Checker, name: Span): u32 {
+    var list = c.tree.structs.as_slice()
+    for i, item in list {
+        if item.module == c.module && same_span(c.tree, item.name, name) {
+            return i as u32
+        }
+    }
+    return find_in_module(c, name, AstBindingKind.Struct)
+}
+
+pub fun find_enum_idx(c: *Checker, name: Span): u32 {
+    var list = c.tree.enums.as_slice()
+    for i, item in list {
+        if item.module == c.module && same_span(c.tree, item.name, name) {
+            return i as u32
+        }
+    }
+    return find_in_module(c, name, AstBindingKind.Enum)
+}
+
+pub fun find_trait_idx(c: *Checker, name: Span): u32 {
+    var list = c.tree.traits.as_slice()
+    for i, item in list {
+        if item.module == c.module && same_span(c.tree, item.name, name) {
+            return i as u32
+        }
+    }
+    return find_in_module(c, name, AstBindingKind.Trait)
+}
+
+pub fun find_const_idx(c: *Checker, name: Span): u32 {
+    var list = c.tree.consts.as_slice()
+    for i, item in list {
+        if !item.local && item.module == c.module && same_span(c.tree, item.name, name) {
+            return i as u32
+        }
+    }
+    return find_in_module(c, name, AstBindingKind.Const)
+}
+
+pub fun find_fn_idx(c: *Checker, name: Span): u32 {
+    var list = c.tree.functions.as_slice()
+    for i, item in list {
+        if item.owner_struct == (~0 as u32) && item.owner_enum == (~0 as u32) && item.owner_trait == (~0 as u32) && item.module == c.module && same_span(c.tree, item.name, name) {
+            return i as u32
+        }
+    }
+    return find_in_module(c, name, AstBindingKind.Function)
+}
+
+pub fun find_method_idx(c: *Checker, struct_decl: u32, name: Span): u32 {
+    var list = c.tree.functions.as_slice()
+    for i, item in list {
+        if item.owner_struct == struct_decl && same_span(c.tree, item.name, name) {
+            return i as u32
+        }
+    }
+    return ~0 as u32
+}
+
+pub fun find_enum_method_idx(c: *Checker, enum_decl: u32, name: Span): u32 {
+    var list = c.tree.functions.as_slice()
+    for i, item in list {
+        if item.owner_enum == enum_decl && same_span(c.tree, item.name, name) {
+            return i as u32
+        }
+    }
+    return ~0 as u32
+}
+
+pub fun find_local(c: *Checker, name: Span, min_depth: u32): i64 {
+    var list = c.locals.as_slice()
+    var i = len(list) - 1
+    for i >= 0 {
+        if list[i].depth < min_depth {
+            break
+        }
+        if same_span(c.tree, list[i].name, name) {
+            return i
+        }
+        i -= 1
+    }
+    return -1
+}
+pub fun set_node_type(c: *Checker, id: u32, t: SemaType) {
+    node_info(c, id).type_info = t
+}

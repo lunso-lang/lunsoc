@@ -1,0 +1,17 @@
+// expect-stderr: generic method cannot implement non-generic trait method
+
+trait Scorable {
+    fun score(self: *const Self): i32
+}
+
+struct Broken: Scorable {
+    n: i32
+
+    pub fun score[U](self: *const Self): i32 {
+        return self.n
+    }
+}
+
+fun main(): i32 {
+    return 0
+}

@@ -1,0 +1,20 @@
+// expect-stderr: trait method return type mismatch for `Bad.greet` required by `Greeter`: expected `i32`, found `bool`
+
+trait Greeter {
+    fun greet(self: *const Self): i32 {
+        return 1
+    }
+}
+
+struct Bad : Greeter {
+    x: i32
+
+    pub fun greet(self: *const Self): bool {
+        return true
+    }
+}
+
+fun main(): i32 {
+    var b = Bad { x: 1 }
+    return b.x
+}

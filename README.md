@@ -16,4 +16,4 @@ make test LUNSO=/path/to/lunsoc
 make fuzz LUNSO=/path/to/lunsoc
 ```
 
-By default `Makefile` uses `LUNSO=../lunso-boot/build/lunso`.
+By default `Makefile` uses `lunsoc` from `PATH`. Set `LUNSO=/path/to/lunsoc` to use a specific binary.

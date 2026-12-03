@@ -242,6 +242,8 @@ pub struct AstFunction {
     body: u32
     module: u32
     owner_struct: u32
+    owner_enum: u32
+    owner_trait: u32
     public: bool
     is_variadic: bool
 }
@@ -268,6 +270,7 @@ pub struct AstEnum {
 
 pub struct AstTrait {
     name: Span
+    supertraits: NodeRange
     methods: NodeRange
     module: u32
     public: bool

@@ -1,0 +1,919 @@
+import std.str
+import std.collections.Vec
+import frontend.ast.*
+import frontend.sema.*
+import backend.ir.*
+import backend.ir.context.*
+
+pub fun lower_index(l: *Lowering, id: u32): u32 {
+    var idx = lower_expression(l, id)
+    var t = lower_node(l, id).type_info
+    if t.kind == TypeKind.I64 || t.kind == TypeKind.U64 {
+        return idx
+    }
+    return emit_value(l, IrOp.WidenIndex, t, idx, 0, 0)
+}
+
+pub fun lower_memory_address(l: *Lowering, id: u32): u32 {
+    var nodes = l.tree.nodes.as_slice()
+    match nodes[id].data {
+        AstData.Index(ix) => {
+            var base = lower_expression(l, ix.base)
+            var idx = lower_index(l, ix.idx)
+            var bt = lower_node(l, ix.base).type_info
+            if bt.kind == TypeKind.Pointer {
+                return emit_value(l, IrOp.PointerIndex, lower_node(l, id).type_info, base, idx, 0)
+            }
+            return emit_value(l, IrOp.ElementAddress, bt, base, idx, 0)
+        }
+        AstData.Unary(un) => {
+            var base_val = lower_expression(l, un.operand)
+            if un.op == UnaryOp.Dereference {
+                return base_val
+            }
+            return base_val
+        }
+        AstData.Member(m) => {
+            var base_val = lower_expression(l, m.base)
+            var bt = lower_node(l, m.base).type_info
+            if bt.kind == TypeKind.Pointer {
+                var pts = l.sem.pointees.as_slice()
+                bt = pts[bt.pointee]
+            }
+            return emit_value(l, IrOp.FieldAddress, bt, base_val, lower_node(l, id).binding, 0)
+        }
+        else => return 0
+    }
+}
+
+
+pub fun emit_eq_values(l: *Lowering, t: SemaType, lhs: u32, rhs: u32): u32 {
+    var bool_t = simple_type(TypeKind.Bool)
+    if t.kind == TypeKind.Slice {
+        var u64_t = simple_type(TypeKind.U64)
+        var u8_t = simple_type(TypeKind.U8)
+        var ptr_t = simple_type(TypeKind.Pointer)
+        var res_slot = emit_value(l, IrOp.StorageAlloc, bool_t, 0, 0, 0)
+        var false_v = emit_value(l, IrOp.Bool, bool_t, 0, 0, 0)
+        var true_v = emit_value(l, IrOp.Bool, bool_t, 1, 0, 0)
+        emit(l, IrInstruction { op: IrOp.MemoryStore, type_info: bool_t, result: 0, a: res_slot, b: false_v, c: 0 })
+
+        var len_l = emit_value(l, IrOp.Len, t, lhs, 0, 0)
+        var len_r = emit_value(l, IrOp.Len, t, rhs, 0, 0)
+        var same_len = emit_value(l, IrOp.Equal, u64_t, len_l, len_r, 0)
+        var loop_init = new_label(l)
+        var done_lbl = new_label(l)
+        emit_branch(l, same_len, loop_init, done_lbl)
+
+        emit_label(l, loop_init)
+        var idx_slot = emit_value(l, IrOp.StorageAlloc, u64_t, 0, 0, 0)
+        emit(l, IrInstruction { op: IrOp.MemoryStore, type_info: u64_t, result: 0, a: idx_slot, b: emit_u64_imm(l, 0), c: 0 })
+        var data_l = emit_value(l, IrOp.Data, t, lhs, 0, 0)
+        var data_r = emit_value(l, IrOp.Data, t, rhs, 0, 0)
+        var loop_hdr = new_label(l)
+        var loop_body = new_label(l)
+        var set_true = new_label(l)
+        emit_jump(l, loop_hdr)
+
+        emit_label(l, loop_hdr)
+        var idx = emit_value(l, IrOp.MemoryLoad, u64_t, idx_slot, 0, 0)
+        var cond = emit_value(l, IrOp.Less, u64_t, idx, len_l, 0)
+        emit_branch(l, cond, loop_body, set_true)
+
+        emit_label(l, loop_body)
+        var pl = emit_value(l, IrOp.PointerIndex, u8_t, data_l, idx, 1)
+        var pr = emit_value(l, IrOp.PointerIndex, u8_t, data_r, idx, 1)
+        var bl = emit_value(l, IrOp.MemoryLoad, u8_t, pl, 0, 0)
+        var br = emit_value(l, IrOp.MemoryLoad, u8_t, pr, 0, 0)
+        var beq = emit_value(l, IrOp.Equal, u8_t, bl, br, 0)
+        var next_lbl = new_label(l)
+        emit_branch(l, beq, next_lbl, done_lbl)
+
+        emit_label(l, next_lbl)
+        var next_idx = emit_value(l, IrOp.Add, u64_t, idx, emit_u64_imm(l, 1), 0)
+        emit(l, IrInstruction { op: IrOp.MemoryStore, type_info: u64_t, result: 0, a: idx_slot, b: next_idx, c: 0 })
+        emit_jump(l, loop_hdr)
+
+        emit_label(l, set_true)
+        emit(l, IrInstruction { op: IrOp.MemoryStore, type_info: bool_t, result: 0, a: res_slot, b: true_v, c: 0 })
+        emit_jump(l, done_lbl)
+
+        emit_label(l, done_lbl)
+        return emit_value(l, IrOp.MemoryLoad, bool_t, res_slot, 0, 0)
+    }
+    if t.kind == TypeKind.Struct {
+        var sr = &l.sem.records.data[t.record]
+        if !sr.auto_eq {
+            var fi = find_struct_method_ir(l, t, "eq")
+            return emit_call_2(l, bool_t, fi, lhs, rhs)
+        }
+        var res_slot = emit_value(l, IrOp.StorageAlloc, bool_t, 0, 0, 0)
+        var false_v = emit_value(l, IrOp.Bool, bool_t, 0, 0, 0)
+        var true_v = emit_value(l, IrOp.Bool, bool_t, 1, 0, 0)
+        emit(l, IrInstruction { op: IrOp.MemoryStore, type_info: bool_t, result: 0, a: res_slot, b: false_v, c: 0 })
+        var done_lbl = new_label(l)
+        var ptr_t = simple_type(TypeKind.Pointer)
+        var fields = sr.fields.as_slice()
+        for f in fields {
+            var al = emit_value(l, IrOp.FieldAddress, ptr_t, lhs, f.binding, 0)
+            var ar = emit_value(l, IrOp.FieldAddress, ptr_t, rhs, f.binding, 0)
+            var vl = al
+            var vr = ar
+            if !uses_storage(f.type_info) {
+                vl = emit_value(l, IrOp.MemoryLoad, f.type_info, al, 0, 0)
+                vr = emit_value(l, IrOp.MemoryLoad, f.type_info, ar, 0, 0)
+            }
+            var feq = emit_eq_values(l, f.type_info, vl, vr)
+            var next_f = new_label(l)
+            emit_branch(l, feq, next_f, done_lbl)
+            emit_label(l, next_f)
+        }
+        emit(l, IrInstruction { op: IrOp.MemoryStore, type_info: bool_t, result: 0, a: res_slot, b: true_v, c: 0 })
+        emit_jump(l, done_lbl)
+        emit_label(l, done_lbl)
+        return emit_value(l, IrOp.MemoryLoad, bool_t, res_slot, 0, 0)
+    }
+    if t.kind == TypeKind.TaggedUnion {
+        var u32_t = simple_type(TypeKind.U32)
+        var ptr_t = simple_type(TypeKind.Pointer)
+        var res_slot = emit_value(l, IrOp.StorageAlloc, bool_t, 0, 0, 0)
+        var false_v = emit_value(l, IrOp.Bool, bool_t, 0, 0, 0)
+        var true_v = emit_value(l, IrOp.Bool, bool_t, 1, 0, 0)
+        emit(l, IrInstruction { op: IrOp.MemoryStore, type_info: bool_t, result: 0, a: res_slot, b: false_v, c: 0 })
+        var done_lbl = new_label(l)
+        var tl = emit_value(l, IrOp.MemoryLoad, u32_t, lhs, 0, 0)
+        var tr = emit_value(l, IrOp.MemoryLoad, u32_t, rhs, 0, 0)
+        var tag_eq = emit_value(l, IrOp.Equal, u32_t, tl, tr, 0)
+        var chk_vars = new_label(l)
+        emit_branch(l, tag_eq, chk_vars, done_lbl)
+
+        emit_label(l, chk_vars)
+        var su = &l.sem.unions.data[t.record]
+        for var vi: u32 = 0; vi < (su.variants.len as u32); vi += 1 {
+            var v_imm = emit_value(l, IrOp.Immediate, u32_t, vi, 0, 0)
+            var is_v = emit_value(l, IrOp.Equal, u32_t, tl, v_imm, 0)
+            var v_body = new_label(l)
+            var v_next = new_label(l)
+            emit_branch(l, is_v, v_body, v_next)
+            emit_label(l, v_body)
+            var fields = su.variants.data[vi].fields.as_slice()
+            for f in fields {
+                var al = emit_value(l, IrOp.FieldAddress, ptr_t, lhs, f.binding, 0)
+                var ar = emit_value(l, IrOp.FieldAddress, ptr_t, rhs, f.binding, 0)
+                var vl = al
+                var vr = ar
+                if !uses_storage(f.type_info) {
+                    vl = emit_value(l, IrOp.MemoryLoad, f.type_info, al, 0, 0)
+                    vr = emit_value(l, IrOp.MemoryLoad, f.type_info, ar, 0, 0)
+                }
+                var feq = emit_eq_values(l, f.type_info, vl, vr)
+                var next_f = new_label(l)
+                emit_branch(l, feq, next_f, done_lbl)
+                emit_label(l, next_f)
+            }
+            emit(l, IrInstruction { op: IrOp.MemoryStore, type_info: bool_t, result: 0, a: res_slot, b: true_v, c: 0 })
+            emit_jump(l, done_lbl)
+            emit_label(l, v_next)
+        }
+        emit_jump(l, done_lbl)
+        emit_label(l, done_lbl)
+        return emit_value(l, IrOp.MemoryLoad, bool_t, res_slot, 0, 0)
+    }
+    return emit_value(l, IrOp.Equal, t, lhs, rhs, 0)
+}
+
+pub fun emit_hash_value(l: *Lowering, t: SemaType, val: u32): u32 {
+    var u64_t = simple_type(TypeKind.U64)
+    var fnv_init = emit_u64_imm(l, 14695981039346656037)
+    if t.kind == TypeKind.Slice {
+        var u8_t = simple_type(TypeKind.U8)
+        var ptr_t = simple_type(TypeKind.Pointer)
+        var h_slot = emit_value(l, IrOp.StorageAlloc, u64_t, 0, 0, 0)
+        emit(l, IrInstruction { op: IrOp.MemoryStore, type_info: u64_t, result: 0, a: h_slot, b: fnv_init, c: 0 })
+        var idx_slot = emit_value(l, IrOp.StorageAlloc, u64_t, 0, 0, 0)
+        emit(l, IrInstruction { op: IrOp.MemoryStore, type_info: u64_t, result: 0, a: idx_slot, b: emit_u64_imm(l, 0), c: 0 })
+        var length = emit_value(l, IrOp.Len, t, val, 0, 0)
+        var data_ptr = emit_value(l, IrOp.Data, t, val, 0, 0)
+        var loop_hdr = new_label(l)
+        var loop_body = new_label(l)
+        var done_lbl = new_label(l)
+        emit_jump(l, loop_hdr)
+
+        emit_label(l, loop_hdr)
+        var idx = emit_value(l, IrOp.MemoryLoad, u64_t, idx_slot, 0, 0)
+        var cond = emit_value(l, IrOp.Less, u64_t, idx, length, 0)
+        emit_branch(l, cond, loop_body, done_lbl)
+
+        emit_label(l, loop_body)
+        var p = emit_value(l, IrOp.PointerIndex, u8_t, data_ptr, idx, 1)
+        var b = emit_value(l, IrOp.MemoryLoad, u8_t, p, 0, 0)
+        var b64 = emit_value(l, IrOp.Cast, u64_t, b, TypeKind.U8 as u32, 0)
+        var h = emit_value(l, IrOp.MemoryLoad, u64_t, h_slot, 0, 0)
+        var nh = emit_hash_mix(l, h, b64)
+        emit(l, IrInstruction { op: IrOp.MemoryStore, type_info: u64_t, result: 0, a: h_slot, b: nh, c: 0 })
+        var next_idx = emit_value(l, IrOp.Add, u64_t, idx, emit_u64_imm(l, 1), 0)
+        emit(l, IrInstruction { op: IrOp.MemoryStore, type_info: u64_t, result: 0, a: idx_slot, b: next_idx, c: 0 })
+        emit_jump(l, loop_hdr)
+
+        emit_label(l, done_lbl)
+        return emit_value(l, IrOp.MemoryLoad, u64_t, h_slot, 0, 0)
+    }
+    if t.kind == TypeKind.Struct {
+        var sr = &l.sem.records.data[t.record]
+        if !sr.auto_hash {
+            var fi = find_struct_method_ir(l, t, "hash")
+            return emit_call_1(l, u64_t, fi, val)
+        }
+        var ptr_t = simple_type(TypeKind.Pointer)
+        var h = fnv_init
+        var fields = sr.fields.as_slice()
+        for f in fields {
+            var fa = emit_value(l, IrOp.FieldAddress, ptr_t, val, f.binding, 0)
+            var fv = fa
+            if !uses_storage(f.type_info) {
+                fv = emit_value(l, IrOp.MemoryLoad, f.type_info, fa, 0, 0)
+            }
+            var fh = emit_hash_value(l, f.type_info, fv)
+            h = emit_hash_mix(l, h, fh)
+        }
+        return h
+    }
+    if t.kind == TypeKind.TaggedUnion {
+        var u32_t = simple_type(TypeKind.U32)
+        var ptr_t = simple_type(TypeKind.Pointer)
+        var tag = emit_value(l, IrOp.MemoryLoad, u32_t, val, 0, 0)
+        var tag64 = emit_value(l, IrOp.Cast, u64_t, tag, TypeKind.U32 as u32, 0)
+        var h_init = emit_hash_mix(l, fnv_init, tag64)
+        var h_slot = emit_value(l, IrOp.StorageAlloc, u64_t, 0, 0, 0)
+        emit(l, IrInstruction { op: IrOp.MemoryStore, type_info: u64_t, result: 0, a: h_slot, b: h_init, c: 0 })
+        var done_lbl = new_label(l)
+        var su = &l.sem.unions.data[t.record]
+        for var vi: u32 = 0; vi < (su.variants.len as u32); vi += 1 {
+            var v_imm = emit_value(l, IrOp.Immediate, u32_t, vi, 0, 0)
+            var is_v = emit_value(l, IrOp.Equal, u32_t, tag, v_imm, 0)
+            var v_body = new_label(l)
+            var v_next = new_label(l)
+            emit_branch(l, is_v, v_body, v_next)
+            emit_label(l, v_body)
+            var h = emit_value(l, IrOp.MemoryLoad, u64_t, h_slot, 0, 0)
+            var fields = su.variants.data[vi].fields.as_slice()
+            for f in fields {
+                var fa = emit_value(l, IrOp.FieldAddress, ptr_t, val, f.binding, 0)
+                var fv = fa
+                if !uses_storage(f.type_info) {
+                    fv = emit_value(l, IrOp.MemoryLoad, f.type_info, fa, 0, 0)
+                }
+                var fh = emit_hash_value(l, f.type_info, fv)
+                h = emit_hash_mix(l, h, fh)
+            }
+            emit(l, IrInstruction { op: IrOp.MemoryStore, type_info: u64_t, result: 0, a: h_slot, b: h, c: 0 })
+            emit_jump(l, done_lbl)
+            emit_label(l, v_next)
+        }
+        emit_jump(l, done_lbl)
+        emit_label(l, done_lbl)
+        return emit_value(l, IrOp.MemoryLoad, u64_t, h_slot, 0, 0)
+    }
+    var v64 = val
+    if t.kind != TypeKind.U64 {
+        v64 = emit_value(l, IrOp.Cast, u64_t, val, t.kind as u32, 0)
+    }
+    return emit_hash_mix(l, fnv_init, v64)
+}
+
+pub fun lower_call(l: *Lowering, id: u32): u32 {
+    var info = lower_node(l, id)
+    var nodes = l.tree.nodes.as_slice()
+    var cr = NodeRange { first: 0, count: 0 }
+    match nodes[id].data {
+        AstData.Call(r) => cr = r
+        else => return 0
+    }
+    var children = l.tree.children.as_slice()
+    if info.builtin == SemaBuiltin.SizeOf {
+        return emit_value(l, IrOp.Immediate, info.type_info, info.binding, 0, 0)
+    }
+    if info.builtin == SemaBuiltin.Fail {
+        return lower_expression(l, children[cr.first + 1])
+    }
+    if info.builtin == SemaBuiltin.Hash {
+        var recv_id = NODE_NONE
+        match nodes[children[cr.first]].data {
+            AstData.Member(m) => recv_id = m.base
+            else => {}
+        }
+        var recv_t = lower_node(l, recv_id).type_info
+        var recv_val = lower_expression(l, recv_id)
+        if recv_t.kind == TypeKind.Pointer {
+            var base_t = l.sem.pointees.data[recv_t.pointee]
+            if !uses_storage(base_t) {
+                recv_val = emit_value(l, IrOp.MemoryLoad, base_t, recv_val, 0, 0)
+            }
+            return emit_hash_value(l, base_t, recv_val)
+        }
+        return emit_hash_value(l, recv_t, recv_val)
+    }
+    if info.builtin == SemaBuiltin.Eq {
+        var recv_id = NODE_NONE
+        match nodes[children[cr.first]].data {
+            AstData.Member(m) => recv_id = m.base
+            else => {}
+        }
+        var arg_id = children[cr.first + 1]
+        var recv_t = lower_node(l, recv_id).type_info
+        var lhs = lower_expression(l, recv_id)
+        var rhs_ptr = lower_expression(l, arg_id)
+        var base_t = recv_t
+        if recv_t.kind == TypeKind.Pointer {
+            base_t = l.sem.pointees.data[recv_t.pointee]
+            if !uses_storage(base_t) {
+                lhs = emit_value(l, IrOp.MemoryLoad, base_t, lhs, 0, 0)
+            }
+        }
+        var rhs = rhs_ptr
+        if !uses_storage(base_t) {
+            rhs = emit_value(l, IrOp.MemoryLoad, base_t, rhs_ptr, 0, 0)
+        }
+        return emit_eq_values(l, base_t, lhs, rhs)
+    }
+    if info.builtin != SemaBuiltin.None {
+        var arg = children[cr.first + 1]
+        var val = lower_expression(l, arg)
+        var op = IrOp.Data
+        if info.builtin == SemaBuiltin.Len {
+            op = IrOp.Len
+        }
+        return emit_value(l, op, lower_node(l, arg).type_info, val, 0, 0)
+    }
+    if info.is_enum_case && info.type_info.kind == TypeKind.TaggedUnion {
+        var count = cr.count - 1
+        var temp_vals: [64]u32
+        for var i: u32 = 0; i < count && !l.failed; i += 1 {
+            var val = lower_expression(l, children[cr.first + 1 + i])
+            if i < 64 {
+                temp_vals[i] = val
+            }
+        }
+        var addr = emit_value(l, IrOp.StorageAlloc, info.type_info, 0, 0, 0)
+        emit(l, IrInstruction { op: IrOp.StorageInit, type_info: info.type_info, result: 0, a: addr, b: 0, c: 0 })
+        var tag = emit_value(l, IrOp.Immediate, simple_type(TypeKind.U32), info.binding, 0, 0)
+        emit(l, IrInstruction { op: IrOp.MemoryStore, type_info: simple_type(TypeKind.U32), result: 0, a: addr, b: tag, c: 0 })
+        var uv = &l.sem.unions.data[info.type_info.record].variants.data[info.binding]
+        for var i: u32 = 0; i < count && !l.failed; i += 1 {
+            var fsn = uv.fields.data[i]
+            var faddr = emit_value(l, IrOp.FieldAddress, simple_type(TypeKind.Pointer), addr, fsn.binding, 0)
+            emit(l, IrInstruction { op: IrOp.MemoryStore, type_info: fsn.type_info, result: 0, a: faddr, b: temp_vals[i], c: 0 })
+        }
+        return addr
+    }
+    var count = cr.count - 1
+    // Lower arguments first so nested calls do not interleave in mod.arguments.
+    var temp_vals: [64]u32
+    if info.is_indirect_call {
+        var callee_val = lower_expression(l, children[cr.first])
+        for var i: u32 = 0; i < count && !l.failed; i += 1 {
+            var val = lower_expression(l, children[cr.first + 1 + i])
+            if i < 64 {
+                temp_vals[i] = val
+            }
+        }
+        var first = l.mod.arguments.len as u32
+        for var i: u32 = 0; i < count && !l.failed; i += 1 {
+            if l.mod.arguments.push_value(temp_vals[i]) < 0 {
+                l.failed = true
+            }
+        }
+        var packed_c = (info.binding << 16) | (count & 65535)
+        return emit_value(l, IrOp.CallIndirect, info.type_info, callee_val, first, packed_c)
+    }
+    var arg_offset: u32 = 0
+    if info.method_call != 0 {
+        var callee_id = children[cr.first]
+        match nodes[callee_id].data {
+            AstData.GenericCallee(gr) => callee_id = children[gr.first]
+            else => {}
+        }
+        var recv_id = NODE_NONE
+        match nodes[callee_id].data {
+            AstData.Member(m) => recv_id = m.base
+            else => {}
+        }
+        var recv_val: u32 = 0
+        if info.method_call == 2 {
+            var target = lower_node(l, recv_id)
+            var recv_is_ident = false
+            match nodes[recv_id].data {
+                AstData.Identifier(_) => recv_is_ident = true
+                else => {}
+            }
+            if (target.is_enum_case || target.is_const) && !uses_storage(target.type_info) {
+                recv_val = emit_value(l, IrOp.StorageAlloc, target.type_info, 0, 0, 0)
+                var scalar_val = lower_expression(l, recv_id)
+                emit(l, IrInstruction { op: IrOp.MemoryStore, type_info: target.type_info, result: 0, a: recv_val, b: scalar_val, c: 0 })
+            } else if uses_storage(target.type_info) {
+                recv_val = lower_expression(l, recv_id)
+            } else if !recv_is_ident {
+                recv_val = lower_memory_address(l, recv_id)
+                if recv_val == 0 {
+                    recv_val = emit_value(l, IrOp.StorageAlloc, target.type_info, 0, 0, 0)
+                    var temp_val = lower_expression(l, recv_id)
+                    emit(l, IrInstruction { op: IrOp.MemoryStore, type_info: target.type_info, result: 0, a: recv_val, b: temp_val, c: 0 })
+                }
+            } else {
+                recv_val = emit_value(l, IrOp.LocalAddress, target.type_info, target.binding, 0, 0)
+            }
+        } else {
+            recv_val = lower_expression(l, recv_id)
+            if info.method_call == 3 {
+                var recv_t = lower_node(l, recv_id).type_info
+                var pointee = l.sem.pointees.data[recv_t.pointee]
+                recv_val = emit_value(l, IrOp.MemoryLoad, pointee, recv_val, 0, 0)
+            }
+        }
+        temp_vals[0] = recv_val
+        arg_offset = 1
+    }
+    for var i: u32 = 0; i < count && !l.failed; i += 1 {
+        var arg_id = children[cr.first + 1 + i]
+        var val: u32 = 0
+        var spread_inner = NODE_NONE
+        var is_sp = false
+        match nodes[arg_id].data {
+            AstData.Unary(un) => {
+                if un.op == UnaryOp.Spread {
+                    is_sp = true
+                    spread_inner = un.operand
+                }
+            }
+            else => {}
+        }
+        if is_sp {
+            val = lower_expression(l, spread_inner)
+        } else {
+            val = lower_expression(l, arg_id)
+        }
+        if (arg_offset + i) < 64 {
+            temp_vals[arg_offset + i] = val
+        }
+    }
+    var total_count = count + arg_offset
+    var sf = l.sem.functions.data[info.binding]
+    var fdecl = l.tree.functions.data[sf.declaration]
+    if fdecl.is_variadic && !l.failed {
+        var fixed_total = fdecl.parameters.count - 1
+        var var_count = total_count - fixed_total
+        var is_spread = false
+        if var_count == 1 {
+            match nodes[children[cr.first + 1 + (fixed_total - arg_offset)]].data {
+                AstData.Unary(un) => {
+                    if un.op == UnaryOp.Spread { is_spread = true }
+                }
+                else => {}
+            }
+        }
+        if is_spread {
+            total_count = fixed_total + 1
+        } else {
+            var first_var = l.mod.arguments.len as u32
+            for var i: u32 = 0; i < var_count && !l.failed; i += 1 {
+                if l.mod.arguments.push_value(temp_vals[fixed_total + i]) < 0 {
+                    l.failed = true
+                }
+            }
+            var var_slice_t = sf.param_types.data[sf.param_types.len - 1]
+            var var_val = emit_value(l, IrOp.VariadicSlice, var_slice_t, first_var, var_count, 0)
+            temp_vals[fixed_total] = var_val
+            total_count = fixed_total + 1
+        }
+    }
+    var first = l.mod.arguments.len as u32
+    for var i: u32 = 0; i < total_count && !l.failed; i += 1 {
+        if l.mod.arguments.push_value(temp_vals[i]) < 0 {
+            l.failed = true
+        }
+    }
+    return emit_value(l, IrOp.Call, info.type_info, info.binding, first, total_count)
+}
+
+pub fun lower_logical(l: *Lowering, bop: BinaryOp, a: u32, b: u32, t: SemaType): u32 {
+    var lhs = lower_expression(l, a)
+    var slot = l.mod.functions.data[l.mod.functions.len as i64 - 1].slot_count
+    l.mod.functions.data[l.mod.functions.len as i64 - 1].slot_count += 1
+    var rhs_lbl = new_label(l)
+    var short_lbl = new_label(l)
+    var end_lbl = new_label(l)
+    if bop == BinaryOp.LogicalAnd {
+        emit_branch(l, lhs, rhs_lbl, short_lbl)
+    } else {
+        emit_branch(l, lhs, short_lbl, rhs_lbl)
+    }
+    emit_label(l, rhs_lbl)
+    var rhs = lower_expression(l, b)
+    emit_store(l, t, slot, rhs)
+    emit_jump(l, end_lbl)
+    emit_label(l, short_lbl)
+    var sv: u32 = 0
+    if bop == BinaryOp.LogicalOr { sv = 1 }
+    var short_val = emit_value(l, IrOp.Bool, t, sv, 0, 0)
+    emit_store(l, t, slot, short_val)
+    emit_jump(l, end_lbl)
+    emit_label(l, end_lbl)
+    return emit_value(l, IrOp.Load, t, slot, 0, 0)
+}
+
+pub fun lower_unconverted(l: *Lowering, id: u32): u32 {
+    if l.failed { return 0 }
+    var nodes = l.tree.nodes.as_slice()
+    var node = nodes[id]
+    var info = lower_node(l, id)
+    match node.data {
+        AstData.Identifier(_) => {
+            if info.is_const {
+                return lower_const(l, info)
+            }
+            if info.is_fn_ref {
+                return emit_value(l, IrOp.FnAddr, info.type_info, info.binding, 0, 0)
+            }
+            var op = IrOp.Load
+            if info.is_boolean_literal { op = IrOp.Bool }
+            return emit_value(l, op, info.type_info, info.binding, 0, 0)
+        }
+        AstData.Integer(nlen) => return emit_value(l, IrOp.Number, info.type_info, node.pos, nlen, 0)
+        AstData.Float(nlen) => return emit_value(l, IrOp.Number, info.type_info, node.pos, nlen, 0)
+        AstData.String(nlen) => return emit_value(l, IrOp.Bytes, info.type_info, node.pos, nlen, 0)
+        AstData.Null => return emit_value(l, IrOp.Immediate, info.type_info, 0, 0, 0)
+        AstData.ArrayLiteral(ar) => {
+            var addr = emit_value(l, IrOp.StorageAlloc, info.type_info, 0, 0, 0)
+            var elems = l.sem.elements.as_slice()
+            var elem_t = elems[info.type_info.element_type]
+            var children = l.tree.children.as_slice()
+            for var i: u32 = 0; i < ar.count && !l.failed; i += 1 {
+                var idx = emit_value(l, IrOp.Immediate, simple_type(TypeKind.I64), i, 0, 0)
+                var dst = emit_value(l, IrOp.ElementAddress, info.type_info, addr, idx, 0)
+                var val = lower_expression(l, children[ar.first + i])
+                if uses_storage(elem_t) {
+                    emit(l, IrInstruction { op: IrOp.StorageInit, type_info: elem_t, result: 0, a: dst, b: val, c: 0 })
+                } else {
+                    emit(l, IrInstruction { op: IrOp.MemoryStore, type_info: elem_t, result: 0, a: dst, b: val, c: 0 })
+                }
+            }
+            return addr
+        }
+        AstData.StructLiteral(sl) => {
+            var addr = emit_value(l, IrOp.StorageAlloc, info.type_info, 0, 0, 0)
+            emit(l, IrInstruction { op: IrOp.StorageInit, type_info: info.type_info, result: 0, a: addr, b: 0, c: 0 })
+            var children = l.tree.children.as_slice()
+            for var i: u32 = 0; i < sl.fields.count && !l.failed; i += 1 {
+                var init_id = children[sl.fields.first + i]
+                var init_val = NODE_NONE
+                match nodes[init_id].data {
+                    AstData.StructFieldInit(fi) => init_val = fi.value
+                    else => {}
+                }
+                var init_info = lower_node(l, init_id)
+                var ft = init_info.type_info
+                var dst = emit_value(l, IrOp.FieldAddress, ft, addr, init_info.binding, 0)
+                var val = lower_expression(l, init_val)
+                if uses_storage(ft) {
+                    emit(l, IrInstruction { op: IrOp.StorageInit, type_info: ft, result: 0, a: dst, b: val, c: 0 })
+                } else {
+                    emit(l, IrInstruction { op: IrOp.MemoryStore, type_info: ft, result: 0, a: dst, b: val, c: 0 })
+                }
+            }
+            return addr
+        }
+        AstData.Call(_) => return lower_call(l, id)
+        AstData.Index(_) => {
+            if info.is_const { return lower_const(l, info) }
+            if info.is_fn_ref { return emit_value(l, IrOp.FnAddr, info.type_info, info.binding, 0, 0) }
+            var addr = lower_memory_address(l, id)
+            if uses_storage(info.type_info) { return addr }
+            return emit_value(l, IrOp.MemoryLoad, info.type_info, addr, 0, 0)
+        }
+        AstData.Member(m) => {
+            if info.is_const { return lower_const(l, info) }
+            if info.is_fn_ref { return emit_value(l, IrOp.FnAddr, info.type_info, info.binding, 0, 0) }
+            if info.is_enum_case {
+                if info.type_info.kind == TypeKind.TaggedUnion {
+                    var addr = emit_value(l, IrOp.StorageAlloc, info.type_info, 0, 0, 0)
+                    emit(l, IrInstruction { op: IrOp.StorageInit, type_info: info.type_info, result: 0, a: addr, b: 0, c: 0 })
+                    var tag = emit_value(l, IrOp.Immediate, simple_type(TypeKind.U32), info.binding, 0, 0)
+                    emit(l, IrInstruction { op: IrOp.MemoryStore, type_info: simple_type(TypeKind.U32), result: 0, a: addr, b: tag, c: 0 })
+                    return addr
+                }
+                var evals = l.sem.enum_values.as_slice()
+                var bits = evals[info.binding]
+                return emit_value(l, IrOp.Immediate, info.type_info, bits as u32, (bits >> 32) as u32, 0)
+            }
+            if lower_node(l, m.base).type_info.kind == TypeKind.Any {
+                var any_val = lower_expression(l, m.base)
+                if info.binding == 0 {
+                    return emit_value(l, IrOp.Data, info.type_info, any_val, 0, 0)
+                }
+                return emit_value(l, IrOp.Len, simple_type(TypeKind.Any), any_val, 0, 0)
+            }
+            var addr = lower_memory_address(l, id)
+            if uses_storage(info.type_info) { return addr }
+            return emit_value(l, IrOp.MemoryLoad, info.type_info, addr, 0, 0)
+        }
+        AstData.Slice(sl) => {
+            var base = lower_expression(l, sl.base)
+            var rstart = NODE_NONE
+            var rend = NODE_NONE
+            match nodes[sl.range].data {
+                AstData.SliceRange(sr) => {
+                    rstart = sr.start
+                    rend = sr.end
+                }
+                else => {}
+            }
+            var start = lower_index(l, rstart)
+            var end = lower_index(l, rend)
+            var src_t = lower_node(l, sl.base).type_info
+            if src_t.kind == TypeKind.Pointer {
+                return emit_value(l, IrOp.PointerSlice, info.type_info, base, start, end)
+            }
+            return emit_value(l, IrOp.Slice, src_t, base, start, end)
+        }
+        AstData.OrElse(oeh) => {
+            var r_addr = lower_expression(l, oeh.expr)
+            var res_t = lower_node(l, oeh.expr).type_info
+            var inner_t = info.type_info
+            var ok_val = emit_value(l, IrOp.MemoryLoad, simple_type(TypeKind.Bool), r_addr, 0, 0)
+            var ok_lbl = new_label(l)
+            var err_lbl = new_label(l)
+            var end_lbl = new_label(l)
+            var out_slot: u32 = 0
+            if inner_t.kind != TypeKind.Void {
+                out_slot = l.mod.functions.data[l.mod.functions.len as i64 - 1].slot_count
+                l.mod.functions.data[l.mod.functions.len as i64 - 1].slot_count += 1
+            }
+            emit_branch(l, ok_val, ok_lbl, err_lbl)
+            emit_label(l, ok_lbl)
+            if inner_t.kind != TypeKind.Void {
+                var val_addr = emit_value(l, IrOp.FieldAddress, res_t, r_addr, res_t.length, 0)
+                var v = val_addr
+                if !uses_storage(inner_t) {
+                    v = emit_value(l, IrOp.MemoryLoad, inner_t, val_addr, 0, 0)
+                }
+                emit_store(l, inner_t, out_slot, v)
+            }
+            emit_jump(l, end_lbl)
+            emit_label(l, err_lbl)
+            if oeh.is_block {
+                if oeh.err_name.length > 0 {
+                    var slice_t = simple_type(TypeKind.Slice)
+                    var err_src = emit_value(l, IrOp.FieldAddress, res_t, r_addr, 8, 0)
+                    var err_val = emit_value(l, IrOp.MemoryLoad, slice_t, err_src, 0, 0)
+                    emit_store(l, slice_t, info.binding, err_val)
+                }
+                l.lower_statement_fn(l, oeh.handler)
+                if lower_node(l, oeh.handler).falls_through {
+                    emit_jump(l, end_lbl)
+                }
+            } else {
+                var fb = lower_expression(l, oeh.handler)
+                if inner_t.kind != TypeKind.Void {
+                    emit_store(l, inner_t, out_slot, fb)
+                }
+                emit_jump(l, end_lbl)
+            }
+            emit_label(l, end_lbl)
+            if inner_t.kind != TypeKind.Void {
+                return emit_value(l, IrOp.Load, inner_t, out_slot, 0, 0)
+            }
+            return 0
+        }
+        AstData.Cast(c) => {
+            var val = lower_expression(l, c.expr)
+            var src_t = lower_node(l, c.expr).type_info
+            if src_t.kind == TypeKind.Array && info.type_info.kind == TypeKind.Slice {
+                return emit_value(l, IrOp.ArrayView, src_t, val, 0, 0)
+            }
+            return emit_value(l, IrOp.Cast, info.type_info, val, src_t.kind as u32, 0)
+        }
+        AstData.Unary(un) => {
+            var uop = un.op
+            var op_id = un.operand
+            if uop == UnaryOp.Dereference {
+                if info.is_const { return lower_const(l, info) }
+                if info.is_fn_ref { return emit_value(l, IrOp.FnAddr, info.type_info, info.binding, 0, 0) }
+                var addr = lower_memory_address(l, id)
+                if uses_storage(info.type_info) { return addr }
+                return emit_value(l, IrOp.MemoryLoad, info.type_info, addr, 0, 0)
+            }
+            if uop == UnaryOp.AddressOf {
+                var target = lower_node(l, op_id)
+                if uses_storage(target.type_info) || target.is_const {
+                    return lower_expression(l, op_id)
+                }
+                var is_ident = false
+                match nodes[op_id].data {
+                    AstData.Identifier(_) => is_ident = true
+                    else => {}
+                }
+                if !is_ident {
+                    return lower_memory_address(l, op_id)
+                }
+                return emit_value(l, IrOp.LocalAddress, target.type_info, target.binding, 0, 0)
+            }
+            if uop == UnaryOp.Try {
+                var r_addr = lower_expression(l, op_id)
+                var res_t = lower_node(l, op_id).type_info
+                var inner_t = info.type_info
+                var ok_val = emit_value(l, IrOp.MemoryLoad, simple_type(TypeKind.Bool), r_addr, 0, 0)
+                var ok_lbl = new_label(l)
+                var err_lbl = new_label(l)
+                emit_branch(l, ok_val, ok_lbl, err_lbl)
+                emit_label(l, err_lbl)
+                var ret_t = l.sem.functions.data[l.current_fn].result
+                var ret_slot = emit_value(l, IrOp.StorageAlloc, ret_t, 0, 0, 0)
+                var bool_t = simple_type(TypeKind.Bool)
+                var slice_t = simple_type(TypeKind.Slice)
+                var ok_dst = emit_value(l, IrOp.FieldAddress, ret_t, ret_slot, 0, 0)
+                var ok_false = emit_value(l, IrOp.Bool, bool_t, 0, 0, 0)
+                emit(l, IrInstruction { op: IrOp.MemoryStore, type_info: bool_t, result: 0, a: ok_dst, b: ok_false, c: 0 })
+                var err_src = emit_value(l, IrOp.FieldAddress, res_t, r_addr, 8, 0)
+                var err_val = emit_value(l, IrOp.MemoryLoad, slice_t, err_src, 0, 0)
+                var err_dst = emit_value(l, IrOp.FieldAddress, ret_t, ret_slot, 8, 0)
+                emit(l, IrInstruction { op: IrOp.MemoryStore, type_info: slice_t, result: 0, a: err_dst, b: err_val, c: 0 })
+                emit_defers(l, 0)
+                emit(l, IrInstruction { op: IrOp.Return, type_info: empty_type(), result: 0, a: ret_slot, b: 0, c: 0 })
+                emit_label(l, ok_lbl)
+                if inner_t.kind == TypeKind.Void {
+                    return 0
+                }
+                var val_addr = emit_value(l, IrOp.FieldAddress, res_t, r_addr, res_t.length, 0)
+                if uses_storage(inner_t) {
+                    return val_addr
+                }
+                return emit_value(l, IrOp.MemoryLoad, inner_t, val_addr, 0, 0)
+            }
+            if uop == UnaryOp.Positive {
+                return lower_expression(l, op_id)
+            }
+            if uop == UnaryOp.Negate {
+                var int_len: u32 = 0
+                var is_int = false
+                match nodes[op_id].data {
+                    AstData.Integer(l) => {
+                        is_int = true
+                        int_len = l
+                    }
+                    else => {}
+                }
+                if is_int {
+                    return emit_value(l, IrOp.Number, info.type_info, nodes[op_id].pos, int_len, 1)
+                }
+                var val = lower_expression(l, op_id)
+                return emit_value(l, IrOp.Negate, info.type_info, val, 0, 0)
+            }
+            if uop == UnaryOp.LogicalNot {
+                return emit_value(l, IrOp.LogicalNot, info.type_info, lower_expression(l, op_id), 0, 0)
+            }
+            if uop == UnaryOp.BitNot {
+                return emit_value(l, IrOp.BitNot, info.type_info, lower_expression(l, op_id), 0, 0)
+            }
+            return 0
+        }
+        AstData.Binary(bin) => {
+            var bop = bin.op
+            var lhs_id = bin.left
+            var rhs_id = bin.right
+            if bop == BinaryOp.LogicalAnd || bop == BinaryOp.LogicalOr {
+                return lower_logical(l, bop, lhs_id, rhs_id, info.type_info)
+            }
+            if (bop as u8) >= (BinaryOp.Assign as u8) && (bop as u8) <= (BinaryOp.AssignShiftRight as u8) {
+                var lhs_is_ident = false
+                var lhs_is_mem = false
+                match nodes[lhs_id].data {
+                    AstData.Identifier(_) => lhs_is_ident = true
+                    AstData.Index(_) => lhs_is_mem = true
+                    AstData.Member(_) => lhs_is_mem = true
+                    AstData.Unary(un) => {
+                        if un.op == UnaryOp.Dereference { lhs_is_mem = true }
+                    }
+                    else => {}
+                }
+                if bop == BinaryOp.Assign && lhs_is_ident && lower_node(l, lhs_id).binding == (~0 as u32) {
+                    return lower_expression(l, rhs_id)
+                }
+                var target = lower_node(l, lhs_id).binding
+                if lhs_is_mem {
+                    target = lower_memory_address(l, lhs_id)
+                }
+                if uses_storage(info.type_info) {
+                    var addr = target
+                    if !lhs_is_mem {
+                        addr = emit_value(l, IrOp.Load, info.type_info, target, 0, 0)
+                    }
+                    var src = lower_expression(l, rhs_id)
+                    emit(l, IrInstruction { op: IrOp.StorageInit, type_info: info.type_info, result: 0, a: addr, b: src, c: 0 })
+                    return addr
+                }
+                var cur: u32 = 0
+                if bop != BinaryOp.Assign {
+                    var load_op = IrOp.Load
+                    if lhs_is_mem { load_op = IrOp.MemoryLoad }
+                    cur = emit_value(l, load_op, info.type_info, target, 0, 0)
+                }
+                var val = lower_expression(l, rhs_id)
+                if bop != BinaryOp.Assign {
+                    val = emit_value(l, binary_ir_op(bop), info.type_info, cur, val, 0)
+                }
+                if lhs_is_mem {
+                    emit(l, IrInstruction { op: IrOp.MemoryStore, type_info: info.type_info, result: 0, a: target, b: val, c: 0 })
+                } else {
+                    emit_store(l, info.type_info, target, val)
+                }
+                return val
+            }
+            var left = lower_expression(l, lhs_id)
+            var right = lower_expression(l, rhs_id)
+            var linfo = lower_node(l, lhs_id)
+            if (bop == BinaryOp.Equal || bop == BinaryOp.NotEqual) && info.method_call != 0 {
+                var eq_res: u32 = 0
+                if info.method_call == 2 {
+                    eq_res = emit_call_2(l, simple_type(TypeKind.Bool), info.binding, left, right)
+                } else {
+                    var eq_t = linfo.type_info
+                    if linfo.borrow_array {
+                        eq_t = lower_node(l, rhs_id).type_info
+                    }
+                    eq_res = emit_eq_values(l, eq_t, left, right)
+                }
+                if bop == BinaryOp.NotEqual {
+                    eq_res = emit_value(l, IrOp.LogicalNot, simple_type(TypeKind.Bool), eq_res, 0, 0)
+                }
+                return eq_res
+            }
+            var op_type = linfo.type_info
+            if linfo.promotion != TypeKind.Invalid {
+                op_type.kind = linfo.promotion
+            }
+            return emit_value(l, binary_ir_op(bop), op_type, left, right, 0)
+        }
+        else => return 0
+    }
+}
+
+pub fun lower_expression(l: *Lowering, id: u32): u32 {
+    var val = lower_unconverted(l, id)
+    var info = lower_node(l, id)
+    if info.borrow_array {
+        val = emit_value(l, IrOp.ArrayView, info.type_info, val, 0, 0)
+    }
+    if info.promotion != TypeKind.Invalid {
+        var dst = simple_type(info.promotion)
+        if info.promotion == TypeKind.F64 && info.type_info.kind == TypeKind.F32 {
+            val = emit_value(l, IrOp.FloatExtend, dst, val, 0, 0)
+        } else {
+            val = emit_value(l, IrOp.Cast, dst, val, info.type_info.kind as u32, 0)
+        }
+    }
+    if info.box_any {
+        var orig_t = info.type_info
+        if info.borrow_array {
+            orig_t.kind = TypeKind.Slice
+        } else if info.promotion != TypeKind.Invalid {
+            orig_t = simple_type(info.promotion)
+        }
+        var tag: u32 = orig_t.kind as u32
+        if orig_t.kind == TypeKind.Slice || orig_t.kind == TypeKind.Array {
+            tag |= (orig_t.element as u32) << 8
+        } else if orig_t.kind == TypeKind.Pointer {
+            tag |= (l.sem.pointees.data[orig_t.pointee].kind as u32) << 8
+        }
+        val = emit_value(l, IrOp.MakeAny, simple_type(TypeKind.Any), val, tag, 0)
+    }
+    if info.result_wrap == 1 {
+        var inner_t = info.type_info
+        if info.borrow_array {
+            inner_t.kind = TypeKind.Slice
+        } else if info.promotion != TypeKind.Invalid {
+            inner_t = simple_type(info.promotion)
+        }
+        var res_t = make_result_type(l, inner_t)
+        var slot_addr = emit_value(l, IrOp.StorageAlloc, res_t, 0, 0, 0)
+        var bool_t = simple_type(TypeKind.Bool)
+        var ok_addr = emit_value(l, IrOp.FieldAddress, res_t, slot_addr, 0, 0)
+        var ok_val = emit_value(l, IrOp.Bool, bool_t, 1, 0, 0)
+        emit(l, IrInstruction { op: IrOp.MemoryStore, type_info: bool_t, result: 0, a: ok_addr, b: ok_val, c: 0 })
+        var val_addr = emit_value(l, IrOp.FieldAddress, res_t, slot_addr, res_t.length, 0)
+        emit(l, IrInstruction { op: IrOp.MemoryStore, type_info: inner_t, result: 0, a: val_addr, b: val, c: 0 })
+        val = slot_addr
+    } else if info.result_wrap == 2 {
+        var res_t = info.type_info
+        var slot_addr = emit_value(l, IrOp.StorageAlloc, res_t, 0, 0, 0)
+        var bool_t = simple_type(TypeKind.Bool)
+        var slice_t = simple_type(TypeKind.Slice)
+        var ok_addr = emit_value(l, IrOp.FieldAddress, res_t, slot_addr, 0, 0)
+        var ok_val = emit_value(l, IrOp.Bool, bool_t, 0, 0, 0)
+        emit(l, IrInstruction { op: IrOp.MemoryStore, type_info: bool_t, result: 0, a: ok_addr, b: ok_val, c: 0 })
+        var err_addr = emit_value(l, IrOp.FieldAddress, res_t, slot_addr, 8, 0)
+        emit(l, IrInstruction { op: IrOp.MemoryStore, type_info: slice_t, result: 0, a: err_addr, b: val, c: 0 })
+        val = slot_addr
+    }
+    return val
+}
+

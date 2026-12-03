@@ -2,8 +2,42 @@
 import math.*
 import nested.ops as nops
 import nested.ops { mul as multiply }
+import supertraits as st
+import supertraits { Child }
+
+struct Local: Child {
+    value: i32
+
+    pub fun root_value(self: *const Self): i32 {
+        return self.value
+    }
+}
+
+enum LocalEnum: Child {
+    Zero,
+    One,
+
+    pub fun root_value(self: *const Self): i32 {
+        if *self == LocalEnum.One { return 5 }
+        return 0
+    }
+}
 
 fun main(): i32 {
+    var local = Local { value: 5 }
+    if local.root_default() != 6 { return 45 }
+    if local.child_default() != 12 { return 46 }
+    if st.root_bound(&local) != 6 { return 47 }
+
+    var boxed = st.RootBox[Local] { item: local }
+    if boxed.item.child_default() != 12 { return 48 }
+    if st.root_bound(&boxed.item) != 6 { return 49 }
+
+    var local_enum = LocalEnum.One
+    if local_enum.root_default() != 6 { return 50 }
+    if local_enum.child_default() != 12 { return 51 }
+    if st.root_bound(&local_enum) != 6 { return 52 }
+
     var p = nops.Pair { x: nops.OFFSET, y: 0 }
     return (add(2, 3) + nops.sub(20, 5) + multiply(3, 4)) + (FACTOR + p.x + p.y)
 }

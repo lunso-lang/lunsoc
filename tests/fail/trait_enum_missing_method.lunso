@@ -1,0 +1,16 @@
+// expect-stderr: enum does not implement required trait method
+
+trait Root {
+    fun value(self: *const Self): i32
+}
+
+trait Marker: Root {
+}
+
+enum Value: Marker {
+    One,
+}
+
+fun main(): i32 {
+    return 0
+}

@@ -1,0 +1,25 @@
+// expect-stderr: type argument does not satisfy trait bound `Child`: argument `ParentOnly` for `T`
+
+trait Root {
+    fun value(self: *const Self): i32
+}
+
+trait Child: Root {
+}
+
+struct ParentOnly: Root {
+    n: i32
+
+    pub fun value(self: *const Self): i32 {
+        return 1
+    }
+}
+
+fun requires_child[T: Child](value: *const T): i32 {
+    return value.value()
+}
+
+fun main(): i32 {
+    var value: ParentOnly
+    return requires_child(&value)
+}

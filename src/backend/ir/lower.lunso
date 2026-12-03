@@ -1,0 +1,486 @@
+import std.mem
+import std.collections.Vec
+import frontend.ast.*
+import frontend.sema.*
+import backend.ir.*
+import backend.ir.context.*
+import backend.ir.expr.*
+
+pub fun lower_if(l: *Lowering, id: u32) {
+    var nodes = l.tree.nodes.as_slice()
+    var arms = AstIf { condition: NODE_NONE, then_branch: NODE_NONE, else_branch: NODE_NONE }
+    match nodes[id].data {
+        AstData.If(ifn) => arms = ifn
+        else => return
+    }
+    var cond = lower_expression(l, arms.condition)
+    var yes = new_label(l)
+    var no = new_label(l)
+    var falls = lower_node(l, id).falls_through
+    var end = no
+    if arms.else_branch != NODE_NONE && falls {
+        end = new_label(l)
+    }
+    emit_branch(l, cond, yes, no)
+    emit_label(l, yes)
+    lower_statement(l, arms.then_branch)
+    if lower_node(l, arms.then_branch).falls_through {
+        emit_jump(l, end)
+    }
+    if arms.else_branch != NODE_NONE {
+        emit_label(l, no)
+        lower_statement(l, arms.else_branch)
+        if lower_node(l, arms.else_branch).falls_through {
+            emit_jump(l, end)
+        }
+    }
+    if falls {
+        emit_label(l, end)
+    }
+}
+
+pub fun lower_match(l: *Lowering, id: u32) {
+    var nodes = l.tree.nodes.as_slice()
+    var children = l.tree.children.as_slice()
+    var mr = NodeRange { first: 0, count: 0 }
+    match nodes[id].data {
+        AstData.Match(r) => mr = r
+        else => return
+    }
+    var scrut_id = children[mr.first]
+    var scrut = lower_expression(l, scrut_id)
+    var st = lower_node(l, scrut_id).type_info
+    var cmp_t = st
+    var cmp_val = scrut
+    if st.kind == TypeKind.TaggedUnion {
+        cmp_t = simple_type(TypeKind.U32)
+        cmp_val = emit_value(l, IrOp.MemoryLoad, cmp_t, scrut, 0, 0)
+    }
+    var end_lbl = new_label(l)
+    var arm_count = mr.count - 1
+    var mvals = l.sem.match_values.as_slice()
+
+    for var i: u32 = 0; i < arm_count && !l.failed; i += 1 {
+        var arm_id = children[mr.first + 1 + i]
+        var ar = NodeRange { first: 0, count: 0 }
+        match nodes[arm_id].data {
+            AstData.MatchArm(r) => ar = r
+            else => {}
+        }
+        var body = children[ar.first + ar.count - 1]
+        if ar.count == 1 {
+            lower_statement(l, body)
+            if lower_node(l, body).falls_through {
+                emit_jump(l, end_lbl)
+            }
+            break
+        }
+        var arm_body = new_label(l)
+        var is_last = i == arm_count - 1
+        var next_arm: u32 = 0
+        if !is_last { next_arm = new_label(l) }
+        if is_last {
+            emit_jump(l, arm_body)
+        } else {
+            for var p: u32 = 0; p < ar.count - 1 && !l.failed; p += 1 {
+                var pat = children[ar.first + p]
+                var bits = mvals[lower_node(l, pat).binding]
+                var op = IrOp.Immediate
+                if cmp_t.kind == TypeKind.Bool { op = IrOp.Bool }
+                var pval = emit_value(l, op, cmp_t, bits as u32, (bits >> 32) as u32, 0)
+                var cmp = emit_value(l, IrOp.Equal, cmp_t, cmp_val, pval, 0)
+                var last_pat = p + 1 == ar.count - 1
+                var next_pat = next_arm
+                if !last_pat { next_pat = new_label(l) }
+                emit_branch(l, cmp, arm_body, next_pat)
+                if !last_pat {
+                    emit_label(l, next_pat)
+                }
+            }
+        }
+        emit_label(l, arm_body)
+        if st.kind == TypeKind.TaggedUnion && ar.count == 2 {
+            var pat = children[ar.first]
+            var pcr = NodeRange { first: 0, count: 0 }
+            var pat_is_call = false
+            match nodes[pat].data {
+                AstData.Call(r) => {
+                    pat_is_call = true
+                    pcr = r
+                }
+                else => {}
+            }
+            if pat_is_call {
+                var v_idx = mvals[lower_node(l, pat).binding] as u32
+                var uv = &l.sem.unions.data[st.record].variants.data[v_idx]
+                for var bi: u32 = 0; bi < pcr.count - 1 && !l.failed; bi += 1 {
+                    var arg_id = children[pcr.first + 1 + bi]
+                    var binfo = lower_node(l, arg_id)
+                    if binfo.binding != (~0 as u32) {
+                        var fsn = uv.fields.data[bi]
+                        var faddr = emit_value(l, IrOp.FieldAddress, simple_type(TypeKind.Pointer), scrut, fsn.binding, 0)
+                        if uses_storage(fsn.type_info) {
+                            var local_addr = emit_value(l, IrOp.StorageAlloc, fsn.type_info, 0, 0, 0)
+                            emit(l, IrInstruction { op: IrOp.StorageInit, type_info: fsn.type_info, result: 0, a: local_addr, b: faddr, c: 0 })
+                            emit_store(l, fsn.type_info, binfo.binding, local_addr)
+                        } else {
+                            var fval = emit_value(l, IrOp.MemoryLoad, fsn.type_info, faddr, 0, 0)
+                            emit_store(l, fsn.type_info, binfo.binding, fval)
+                        }
+                    }
+                }
+            }
+        }
+        lower_statement(l, body)
+        if lower_node(l, body).falls_through {
+            emit_jump(l, end_lbl)
+        }
+        if !is_last {
+            emit_label(l, next_arm)
+        }
+    }
+    if lower_node(l, id).falls_through {
+        emit_label(l, end_lbl)
+    }
+}
+
+pub fun lower_loop(l: *Lowering, id: u32) {
+    var nodes = l.tree.nodes.as_slice()
+    var header = AstForHeader { initializer: NODE_NONE, condition: NODE_NONE, step: NODE_NONE, body: NODE_NONE, label: Span { offset: 0, length: 0 } }
+    match nodes[id].data {
+        AstData.For(h) => header = h
+        else => return
+    }
+    if header.initializer != NODE_NONE {
+        lower_statement(l, header.initializer)
+    }
+    var start = new_label(l)
+    emit_jump(l, start)
+    emit_label(l, start)
+    var end = new_label(l)
+    var cont = start
+    if header.step != NODE_NONE {
+        cont = new_label(l)
+    }
+    if header.condition != NODE_NONE {
+        var cond = lower_expression(l, header.condition)
+        var body = new_label(l)
+        emit_branch(l, cond, body, end)
+        emit_label(l, body)
+    }
+    var le = IrLoop { break_label: end, continue_label: cont, defer_base: l.defers.len }
+    l.loops.push(&le)
+    lower_statement(l, header.body)
+    l.loops.pop(null)
+    if header.step != NODE_NONE {
+        emit_label(l, cont)
+        lower_expression(l, header.step)
+        emit_jump(l, start)
+    } else if lower_node(l, header.body).falls_through {
+        emit_jump(l, start)
+    }
+    if header.condition != NODE_NONE || lower_node(l, id).falls_through {
+        emit_label(l, end)
+    }
+}
+
+pub fun lower_for_in(l: *Lowering, id: u32) {
+    var nodes = l.tree.nodes.as_slice()
+    var info = lower_node(l, id)
+    var item_t = info.type_info
+    var item_slot = info.binding
+    var h = AstForInHeader { index_name: Span { offset: 0, length: 0 }, item_name: Span { offset: 0, length: 0 }, iterable: NODE_NONE, range_end: NODE_NONE, body: NODE_NONE, label: Span { offset: 0, length: 0 } }
+    match nodes[id].data {
+        AstData.ForIn(hdr) => h = hdr
+        else => return
+    }
+
+    var start = new_label(l)
+    var body = new_label(l)
+    var cont = new_label(l)
+    var end = new_label(l)
+
+    var i64_t = simple_type(TypeKind.I64)
+
+    if h.range_end != NODE_NONE {
+        var start_val = lower_expression(l, h.iterable)
+        var end_val = lower_expression(l, h.range_end)
+        emit_store(l, item_t, item_slot, start_val)
+        var end_slot = l.mod.functions.data[l.mod.functions.len as i64 - 1].slot_count
+        l.mod.functions.data[l.mod.functions.len as i64 - 1].slot_count += 1
+        emit_store(l, item_t, end_slot, end_val)
+        if h.index_name.length > 0 {
+            var zero = emit_value(l, IrOp.Immediate, i64_t, 0, 0, 0)
+            emit_store(l, i64_t, item_slot - 1, zero)
+        }
+        emit_jump(l, start)
+        emit_label(l, start)
+        var cur = emit_value(l, IrOp.Load, item_t, item_slot, 0, 0)
+        var end_v = emit_value(l, IrOp.Load, item_t, end_slot, 0, 0)
+        var cond = emit_value(l, IrOp.Less, item_t, cur, end_v, 0)
+        emit_branch(l, cond, body, end)
+        emit_label(l, body)
+        var le = IrLoop { break_label: end, continue_label: cont, defer_base: l.defers.len }
+        l.loops.push(&le)
+        lower_statement(l, h.body)
+        l.loops.pop(null)
+        emit_label(l, cont)
+        var cur2 = emit_value(l, IrOp.Load, item_t, item_slot, 0, 0)
+        var one = emit_value(l, IrOp.Immediate, item_t, 1, 0, 0)
+        var next = emit_value(l, IrOp.Add, item_t, cur2, one, 0)
+        emit_store(l, item_t, item_slot, next)
+        if h.index_name.length > 0 {
+            var cidx = emit_value(l, IrOp.Load, i64_t, item_slot - 1, 0, 0)
+            var ione = emit_value(l, IrOp.Immediate, i64_t, 1, 0, 0)
+            var nidx = emit_value(l, IrOp.Add, i64_t, cidx, ione, 0)
+            emit_store(l, i64_t, item_slot - 1, nidx)
+        }
+        emit_jump(l, start)
+        emit_label(l, end)
+        return
+    }
+
+    var iter_t = lower_node(l, h.iterable).type_info
+    var iter_val = lower_expression(l, h.iterable)
+    var base_ptr: u32 = 0
+    var len_val: u32 = 0
+    if iter_t.kind == TypeKind.Array {
+        base_ptr = iter_val
+        len_val = emit_value(l, IrOp.Immediate, i64_t, iter_t.length, 0, 0)
+    } else {
+        base_ptr = emit_value(l, IrOp.Data, iter_t, iter_val, 0, 0)
+        len_val = emit_value(l, IrOp.Len, iter_t, iter_val, 0, 0)
+    }
+    var ptr_t = simple_type(TypeKind.U64)
+    var base_slot = l.mod.functions.data[l.mod.functions.len as i64 - 1].slot_count
+    l.mod.functions.data[l.mod.functions.len as i64 - 1].slot_count += 1
+    var len_slot = l.mod.functions.data[l.mod.functions.len as i64 - 1].slot_count
+    l.mod.functions.data[l.mod.functions.len as i64 - 1].slot_count += 1
+    var idx_slot: u32 = 0
+    if h.index_name.length > 0 {
+        idx_slot = item_slot - 1
+    } else {
+        idx_slot = l.mod.functions.data[l.mod.functions.len as i64 - 1].slot_count
+        l.mod.functions.data[l.mod.functions.len as i64 - 1].slot_count += 1
+    }
+    emit_store(l, ptr_t, base_slot, base_ptr)
+    emit_store(l, i64_t, len_slot, len_val)
+    var zero = emit_value(l, IrOp.Immediate, i64_t, 0, 0, 0)
+    emit_store(l, i64_t, idx_slot, zero)
+
+    emit_jump(l, start)
+    emit_label(l, start)
+    var cur_idx = emit_value(l, IrOp.Load, i64_t, idx_slot, 0, 0)
+    var max_len = emit_value(l, IrOp.Load, i64_t, len_slot, 0, 0)
+    var cond = emit_value(l, IrOp.Less, i64_t, cur_idx, max_len, 0)
+    emit_branch(l, cond, body, end)
+    emit_label(l, body)
+    var bp = emit_value(l, IrOp.Load, ptr_t, base_slot, 0, 0)
+    var elem_addr = emit_value(l, IrOp.PointerIndex, item_t, bp, cur_idx, 0)
+    if uses_storage(item_t) {
+        emit_store(l, item_t, item_slot, elem_addr)
+    } else {
+        var elem_val = emit_value(l, IrOp.MemoryLoad, item_t, elem_addr, 0, 0)
+        emit_store(l, item_t, item_slot, elem_val)
+    }
+    var le = IrLoop { break_label: end, continue_label: cont, defer_base: l.defers.len }
+    l.loops.push(&le)
+    lower_statement(l, h.body)
+    l.loops.pop(null)
+    emit_label(l, cont)
+    var cidx = emit_value(l, IrOp.Load, i64_t, idx_slot, 0, 0)
+    var ione = emit_value(l, IrOp.Immediate, i64_t, 1, 0, 0)
+    var nidx = emit_value(l, IrOp.Add, i64_t, cidx, ione, 0)
+    emit_store(l, i64_t, idx_slot, nidx)
+    emit_jump(l, start)
+    emit_label(l, end)
+}
+
+pub fun emit_ok_void_result(l: *Lowering, ret_t: SemaType): u32 {
+    var slot_addr = emit_value(l, IrOp.StorageAlloc, ret_t, 0, 0, 0)
+    var bool_t = simple_type(TypeKind.Bool)
+    var ok_addr = emit_value(l, IrOp.FieldAddress, ret_t, slot_addr, 0, 0)
+    var ok_val = emit_value(l, IrOp.Bool, bool_t, 1, 0, 0)
+    emit(l, IrInstruction { op: IrOp.MemoryStore, type_info: bool_t, result: 0, a: ok_addr, b: ok_val, c: 0 })
+    return slot_addr
+}
+
+pub fun lower_statement(l: *Lowering, id: u32) {
+    if l.failed || id == NODE_NONE { return }
+    var nodes = l.tree.nodes.as_slice()
+    var node = nodes[id]
+    var children = l.tree.children.as_slice()
+    match node.data {
+        AstData.Block(br) => {
+            var defer_base = l.defers.len
+            var fell = true
+            for var i: u32 = 0; i < br.count && !l.failed; i += 1 {
+                var ch = children[br.first + i]
+                lower_statement(l, ch)
+                if !lower_node(l, ch).falls_through {
+                    fell = false
+                    break
+                }
+            }
+            if fell {
+                emit_defers(l, defer_base)
+            }
+            l.defers.len = defer_base
+        }
+        AstData.Defer(stmt_id) => l.defers.push_value(stmt_id)
+        AstData.Return(val_id) => {
+            var val: u32 = 0
+            if val_id != NODE_NONE {
+                val = lower_expression(l, val_id)
+            } else if l.current_fn < (l.sem.functions.len as u32) {
+                var ret_t = l.sem.functions.data[l.current_fn].result
+                if ret_t.kind == TypeKind.Result {
+                    val = emit_ok_void_result(l, ret_t)
+                }
+            }
+            emit_defers(l, 0)
+            emit(l, IrInstruction { op: IrOp.Return, type_info: empty_type(), result: 0, a: val, b: 0, c: 0 })
+        }
+        AstData.If(_) => lower_if(l, id)
+        AstData.MatchType(mr) => {
+            var matched_arm = lower_node(l, id).binding
+            var arm_id = children[mr.first + matched_arm]
+            var ar = NodeRange { first: 0, count: 0 }
+            match nodes[arm_id].data {
+                AstData.MatchArm(r) => ar = r
+                else => {}
+            }
+            var body = children[ar.first + ar.count - 1]
+            lower_statement(l, body)
+        }
+        AstData.Match(_) => lower_match(l, id)
+        AstData.For(_) => lower_loop(l, id)
+        AstData.ForIn(_) => lower_for_in(l, id)
+        AstData.Break(_) => {
+            var loops = l.loops.as_slice()
+            var target = loops[lower_node(l, id).binding]
+            emit_defers(l, target.defer_base)
+            emit_jump(l, target.break_label)
+        }
+        AstData.Continue(_) => {
+            var loops = l.loops.as_slice()
+            var target = loops[lower_node(l, id).binding]
+            emit_defers(l, target.defer_base)
+            emit_jump(l, target.continue_label)
+        }
+        AstData.Const(_) => return
+        AstData.Var(v) => {
+            var info = lower_node(l, id)
+            var init_id = v.initializer
+            if info.binding == (~0 as u32) {
+                if init_id != NODE_NONE {
+                    lower_expression(l, init_id)
+                }
+                return
+            }
+            if uses_storage(info.type_info) {
+                var addr = emit_value(l, IrOp.StorageAlloc, info.type_info, 0, 0, 0)
+                var src: u32 = 0
+                if init_id != NODE_NONE {
+                    src = lower_expression(l, init_id)
+                }
+                emit(l, IrInstruction { op: IrOp.StorageInit, type_info: info.type_info, result: 0, a: addr, b: src, c: 0 })
+                emit_store(l, info.type_info, info.binding, addr)
+            } else {
+                var val: u32 = 0
+                if init_id != NODE_NONE {
+                    val = lower_expression(l, init_id)
+                } else {
+                    var op = IrOp.Immediate
+                    if info.type_info.kind == TypeKind.Bool { op = IrOp.Bool }
+                    val = emit_value(l, op, info.type_info, 0, 0, 0)
+                }
+                emit_store(l, info.type_info, info.binding, val)
+            }
+        }
+        else => {
+            lower_expression(l, id)
+        }
+    }
+}
+
+pub fun lower(arena: *mem.Arena, tree: *Ast, sem: *Sema, out: *IrModule): bool {
+    out.source = tree.source
+    out.module_count = tree.modules.len as u32
+    out.pointees = sem.pointees
+    out.elements = sem.elements
+    out.func_types = sem.func_types
+    if out.struct_names.init(arena, sem.records.len + 1) < 0 { return false }
+    if out.functions.init(arena, sem.functions.len + 1) < 0 { return false }
+    if out.parameters.init(arena, 32) < 0 { return false }
+    if out.instructions.init(arena, 256) < 0 { return false }
+    if out.arguments.init(arena, 64) < 0 { return false }
+
+    var structs = tree.structs.as_slice()
+    var recs = sem.records.as_slice()
+    for rec in recs {
+        var sp = structs[rec.declaration].name
+        out.struct_names.push(&sp)
+    }
+
+    var l: Lowering
+    l.tree = tree
+    l.sem = sem
+    l.mod = out
+    l.current_fn = ~0 as u32
+    l.failed = false
+    l.lower_statement_fn = lower_statement
+    l.loops.init(arena, 16)
+    l.defers.init(arena, 16)
+
+    var ast_fns = tree.functions.as_slice()
+    var sema_fns = sem.functions.as_slice()
+    for i, sf in sema_fns {
+        if l.failed { break }
+        var fdecl = ast_fns[sf.declaration]
+        var is_trait_template = fdecl.owner_trait != (~0 as u32) && sf.owner_record == (~0 as u32) && sf.owner_enum == (~0 as u32)
+        var is_template = is_trait_template || (fdecl.type_parameters.count > 0 && sf.arguments.len == 0)
+        var is_spec = sf.owner_record != (~0 as u32) || (fdecl.owner_trait != (~0 as u32) && sf.owner_enum != (~0 as u32)) || (fdecl.type_parameters.count > 0 && sf.arguments.len > 0)
+        var first_param = out.parameters.len as u32
+        var ptypes = sf.param_types.as_slice()
+        for pt in ptypes {
+            var pt_copy = pt
+            out.parameters.push(&pt_copy)
+        }
+        var irf = IrFunction {
+            name: fdecl.name,
+            result: sf.result,
+            first_parameter: first_param,
+            parameter_count: sf.param_types.len as u32,
+            first_instruction: out.instructions.len as u32,
+            instruction_count: 0,
+            slot_count: sf.slot_count,
+            module: fdecl.module,
+            external: fdecl.body == NODE_NONE,
+            template_only: is_template,
+            specialization: is_spec,
+            is_method: fdecl.owner_struct != (~0 as u32) || fdecl.owner_enum != (~0 as u32),
+        }
+        out.functions.push(&irf)
+        if !is_template && fdecl.body != NODE_NONE {
+            l.current_fn = i as u32
+            l.next_value = 1
+            l.next_label = 0
+            l.loops.len = 0
+            var entry = new_label(&l)
+            emit_label(&l, entry)
+            lower_statement(&l, fdecl.body)
+            if lower_node(&l, fdecl.body).falls_through {
+                var val: u32 = 0
+                if sf.result.kind == TypeKind.Result {
+                    val = emit_ok_void_result(&l, sf.result)
+                }
+                emit(&l, IrInstruction { op: IrOp.Return, type_info: empty_type(), result: 0, a: val, b: 0, c: 0 })
+            }
+            var fn_ptr = out.functions.data
+            fn_ptr[i].instruction_count = (out.instructions.len as u32) - fn_ptr[i].first_instruction
+        }
+    }
+    return !l.failed
+}
+

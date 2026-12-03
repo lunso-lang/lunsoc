@@ -1,0 +1,19 @@
+// expect-stderr: trait method return type mismatch
+
+trait Scorable {
+    fun score(self: *const Self): i32 {
+        return 1
+    }
+}
+
+enum Value: Scorable {
+    One,
+
+    pub fun score(self: *const Self): bool {
+        return true
+    }
+}
+
+fun main(): i32 {
+    return 0
+}

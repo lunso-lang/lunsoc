@@ -1,0 +1,142 @@
+// expect-exit: 0
+// lunsoc-only
+
+pub trait Root {
+    fun value(self: *const Self): i32
+
+    fun root_default(self: *const Self): i32 {
+        return self.value() + 1
+    }
+}
+
+pub trait Left: Root {
+    fun left_default(self: *const Self): i32 {
+        return self.root_default() * 2
+    }
+}
+
+pub trait Right: Root {
+    fun right_default(self: *const Self): i32 {
+        return self.root_default() + 5
+    }
+}
+
+pub trait Diamond: Left + Right + Root {
+    fun diamond_default(self: *const Self): i32 {
+        return self.left_default() + self.right_default() + self.root_default()
+    }
+}
+
+struct Number: Diamond, Left {
+    n: i32
+
+    pub fun value(self: *const Self): i32 {
+        return self.n
+    }
+}
+
+struct Box[T]: Diamond {
+    item: T
+    n: i32
+
+    pub fun value(self: *const Self): i32 {
+        return self.n
+    }
+}
+
+fun root_bound[T: Root](x: *const T): i32 {
+    return x.root_default()
+}
+
+fun diamond_bound[T: Diamond](x: *const T): i32 {
+    return x.diamond_default()
+}
+
+pub trait Hashable: Eq + Hash {
+    fun hash_plus(self: *const Self): u64 {
+        return self.hash() + 7
+    }
+}
+
+struct Key: Hashable {
+    n: i32
+}
+
+struct GenericKey[T: Eq + Hash]: Hashable {
+    item: T
+}
+
+fun eq_bound[T: Eq](a: *const T, b: *const T): bool {
+    return a.eq(b)
+}
+
+fun hashable_bound[T: Hashable](x: *const T): u64 {
+    return x.hash_plus()
+}
+
+pub trait EnumHashable: Eq + Hash {
+}
+
+enum Switch: EnumHashable {
+    Off,
+    On,
+}
+
+enum Value: EnumHashable {
+    None,
+    Number(i32),
+}
+
+enum GenericValue[T: Eq + Hash]: EnumHashable {
+    Item(T),
+    Empty,
+}
+
+fun make_generic_value(value: i32): GenericValue[i32] {
+    return GenericValue.Item(value)
+}
+
+fun enum_hashable_bound[T: EnumHashable](value: *const T): u64 {
+    return value.hash()
+}
+
+fun main(): i32 {
+    var n = Number { n: 10 }
+    if n.root_default() != 11 { return 1 }
+    if n.left_default() != 22 { return 2 }
+    if n.right_default() != 16 { return 3 }
+    if n.diamond_default() != 49 { return 4 }
+    if root_bound(&n) != 11 { return 5 }
+    if diamond_bound(&n) != 49 { return 6 }
+
+    var bi = Box[i32] { item: 3, n: 20 }
+    var bu = Box[u64] { item: 4, n: 30 }
+    if bi.diamond_default() != 89 { return 7 }
+    if bu.left_default() != 62 { return 8 }
+    if root_bound(&bu) != 31 { return 9 }
+
+    var k1 = Key { n: 42 }
+    var k2 = Key { n: 42 }
+    if !eq_bound(&k1, &k2) { return 10 }
+    if k1.hash_plus() != k1.hash() + 7 { return 11 }
+    if hashable_bound(&k1) != k1.hash() + 7 { return 12 }
+
+    var g1 = GenericKey[Switch] { item: Switch.On }
+    var g2 = GenericKey[Switch] { item: Switch.On }
+    if !eq_bound(&g1, &g2) { return 13 }
+    if g1.hash_plus() != g1.hash() + 7 { return 14 }
+
+    var v1 = Value.Number(9)
+    var v2 = Value.Number(9)
+    if v1 != v2 { return 15 }
+    if v1.hash() != v2.hash() { return 16 }
+
+    var gv1 = make_generic_value(11)
+    var gv2 = make_generic_value(11)
+    if gv1 != gv2 { return 17 }
+    if gv1.hash() != gv2.hash() { return 18 }
+    if enum_hashable_bound(&v1) != v1.hash() { return 19 }
+    if enum_hashable_bound(&gv1) != gv1.hash() { return 20 }
+
+    return 0
+}

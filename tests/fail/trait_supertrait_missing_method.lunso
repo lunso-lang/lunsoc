@@ -1,0 +1,20 @@
+// expect-stderr: struct does not implement required trait method `Root.value` for `Foo`
+
+trait Root {
+    fun value(self: *const Self): i32
+}
+
+trait Child: Root {
+    fun child_default(self: *const Self): i32 {
+        return 1
+    }
+}
+
+struct Foo: Child {
+    x: i32
+}
+
+fun main(): i32 {
+    var f = Foo { x: 1 }
+    return f.x
+}
