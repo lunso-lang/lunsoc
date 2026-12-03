@@ -1,0 +1,19 @@
+// expect-stderr: associated type does not satisfy trait bound
+
+trait Keyed {
+    type Key: Eq
+}
+
+struct NoEq {
+    x: i32
+}
+
+struct Bad : Keyed {
+    type Key = NoEq
+    v: i32
+}
+
+fun main(): i32 {
+    var b = Bad { v: 1 }
+    return b.v
+}

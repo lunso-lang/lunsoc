@@ -788,8 +788,11 @@ fun resolve_references(l: *Loader, owner: u32, first: u32, end: u32, member_pref
                 for var i: u32 = 0; i < r.count; i += 1 {
                     parts[i] = item_name(tree, children[r.first + i])
                 }
-                if !qualify(l, owner, id, parts[0..(r.count as i64)], AstBindingKind.Struct) {
-                    return false
+                var b: AstBinding
+                if binding_named(&l.modules.data[owner], span_bytes(tree, parts[0]), &b) && b.kind == AstBindingKind.Module {
+                    if !qualify(l, owner, id, parts[0..(r.count as i64)], AstBindingKind.Struct) {
+                        return false
+                    }
                 }
             }
             AstData.Call(r) => {

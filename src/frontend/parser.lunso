@@ -142,6 +142,62 @@ fun finish_children(p: *Parser, mark: u64): ast.NodeRange {
     return range
 }
 
+fun finish_node_vec(p: *Parser, list: *Vec[u32]): ast.NodeRange {
+    if p.has_error || list.len == 0 {
+        return ast.NodeRange { first: 0, count: 0 }
+    }
+    var first = p.tree.children.len as u32
+    for item in list.as_slice() {
+        var cid = item
+        if p.tree.children.push(&cid) < 0 {
+            fail(p, "could not allocate AST storage")
+            return ast.NodeRange { first: 0, count: 0 }
+        }
+    }
+    return ast.NodeRange { first: first, count: list.len as u32 }
+}
+
+fun is_assoc_type_kw(p: *Parser): bool {
+    if p.current.kind != lexer.TokenKind.Identifier || p.current.length != 4 {
+        return false
+    }
+    var off = p.current.offset as i64
+    var src = p.lex.source
+    if src[off] != 't' || src[off + 1] != 'y' || src[off + 2] != 'p' || src[off + 3] != 'e' {
+        return false
+    }
+    var look = p.lex
+    return read_token(&look, true).kind == lexer.TokenKind.Identifier
+}
+
+fun parse_assoc_type(p: *Parser, in_trait: bool): u32 {
+    var kw = p.current
+    advance(p)
+    var name = expect_tok(p, lexer.TokenKind.Identifier, "expected associated type name")
+    var bounds = ast.NodeRange { first: 0, count: 0 }
+    var target = ast.NODE_NONE
+    if in_trait {
+        if match_tok(p, lexer.TokenKind.Colon) {
+            var bmark = p.pending.len
+            for !p.has_error {
+                push_child(p, parse_type_name(p))
+                if !match_tok(p, lexer.TokenKind.Plus) {
+                    break
+                }
+            }
+            bounds = finish_children(p, bmark)
+        }
+    } else {
+        expect_tok(p, lexer.TokenKind.Equal, "expected '=' after associated type name")
+        target = parse_type(p)
+    }
+    return add_node(p, kw, AstData.AssocType(ast.AstAssocType {
+        name: source_span(p, name),
+        bounds: bounds,
+        target_type: target,
+    }))
+}
+
 fun is_separator(kind: lexer.TokenKind): bool {
     return kind == lexer.TokenKind.Newline || kind == lexer.TokenKind.Semicolon
 }
@@ -1151,10 +1207,21 @@ fun parse_trait(p: *Parser, public: bool): u32 {
     }
     expect_tok(p, lexer.TokenKind.LeftBrace, "expected '{' after trait name")
     var mark = p.pending.len
+    var assoc_nodes: Vec[u32]
+    assoc_nodes.init(p.pending.arena, 4)
     for !p.has_error && is_separator(p.current.kind) {
         advance(p)
     }
     for !p.has_error && p.current.kind != lexer.TokenKind.RightBrace && p.current.kind != lexer.TokenKind.Eof {
+        if is_assoc_type_kw(p) {
+            var anode = parse_assoc_type(p, true)
+            _ = assoc_nodes.push(&anode)
+            if p.current.kind == lexer.TokenKind.Eof {
+                break
+            }
+            finish_item(p, lexer.TokenKind.RightBrace, "expected a newline, ';', or '}' after associated type")
+            continue
+        }
         var mstart = p.current
         var mpub = match_tok(p, lexer.TokenKind.Pub)
         expect_tok(p, lexer.TokenKind.Fun, "expected 'fun' in trait")
@@ -1199,6 +1266,7 @@ fun parse_trait(p: *Parser, public: bool): u32 {
     var tr = ast.AstTrait {
         name: source_span(p, name),
         supertraits: supertraits,
+        assoc_types: finish_node_vec(p, &assoc_nodes),
         methods: finish_children(p, mark),
         module: p.module,
         public: public,
@@ -1221,10 +1289,21 @@ fun parse_struct(p: *Parser, public: bool): u32 {
     expect_tok(p, lexer.TokenKind.LeftBrace, "expected '{' after struct name")
     var struct_idx = p.tree.structs.len as u32
     var mark = p.pending.len
+    var assoc_nodes: Vec[u32]
+    assoc_nodes.init(p.pending.arena, 4)
     for !p.has_error && is_separator(p.current.kind) {
         advance(p)
     }
     for !p.has_error && p.current.kind != lexer.TokenKind.RightBrace && p.current.kind != lexer.TokenKind.Eof {
+        if is_assoc_type_kw(p) {
+            var anode = parse_assoc_type(p, false)
+            _ = assoc_nodes.push(&anode)
+            if p.current.kind == lexer.TokenKind.Eof {
+                break
+            }
+            finish_item(p, lexer.TokenKind.RightBrace, "expected a newline, ';', or '}' after associated type")
+            continue
+        }
         if p.current.kind == lexer.TokenKind.Pub || p.current.kind == lexer.TokenKind.Fun {
             var m_pub = match_tok(p, lexer.TokenKind.Pub)
             var fn_node = parse_function(p, m_pub)
@@ -1274,6 +1353,7 @@ fun parse_struct(p: *Parser, public: bool): u32 {
     var rec = ast.AstStruct {
         name: source_span(p, name),
         fields: finish_children(p, mark),
+        assoc_types: finish_node_vec(p, &assoc_nodes),
         type_parameters: type_params,
         traits: traits,
         module: p.module,
@@ -1309,10 +1389,21 @@ fun parse_enum(p: *Parser, public: bool): u32 {
     var enum_idx = p.tree.enums.len as u32
     var has_any_payload = false
     var mark = p.pending.len
+    var assoc_nodes: Vec[u32]
+    assoc_nodes.init(p.pending.arena, 4)
     for !p.has_error && is_separator(p.current.kind) {
         advance(p)
     }
     for !p.has_error && p.current.kind != lexer.TokenKind.RightBrace && p.current.kind != lexer.TokenKind.Eof {
+        if is_assoc_type_kw(p) {
+            var anode = parse_assoc_type(p, false)
+            _ = assoc_nodes.push(&anode)
+            if p.current.kind == lexer.TokenKind.Eof {
+                break
+            }
+            finish_item(p, lexer.TokenKind.RightBrace, "expected a newline, ';', or '}' after associated type")
+            continue
+        }
         if p.current.kind == lexer.TokenKind.Pub || p.current.kind == lexer.TokenKind.Fun {
             var m_pub = match_tok(p, lexer.TokenKind.Pub)
             var fn_node = parse_function(p, m_pub)
@@ -1397,6 +1488,7 @@ fun parse_enum(p: *Parser, public: bool): u32 {
     var en = ast.AstEnum {
         name: source_span(p, name),
         cases: finish_children(p, mark),
+        assoc_types: finish_node_vec(p, &assoc_nodes),
         type_parameters: type_params,
         traits: traits,
         backing: backing,

@@ -306,7 +306,93 @@ pub fun complete_type(c: *Checker, t: SemaType): SemaType {
     return t
 }
 
-pub fun resolve_type_inner(c: *Checker, id: u32, allow_incomplete: bool): SemaType {
+pub fun find_assoc_type_node(c: *Checker, assoc_types: NodeRange, name: []u8): u32 {
+    var children = c.tree.children.as_slice()
+    var nodes = c.tree.nodes.as_slice()
+    for var i: u32 = 0; i < assoc_types.count; i += 1 {
+        var nid = children[assoc_types.first + i]
+        match nodes[nid].data {
+            AstData.AssocType(at) => {
+                if span_bytes(c.tree, at.name) == name {
+                    return nid
+                }
+            }
+            else => {}
+        }
+    }
+    return NODE_NONE
+}
+
+fun resolve_assoc_type_on(c: *Checker, site_id: u32, base_t: SemaType, name: []u8, allow_incomplete: bool): SemaType {
+    if c.instantiation_depth >= 64 {
+        return fail(c, site_id, "associated type recursion limit exceeded")
+    }
+    var nodes = c.tree.nodes.as_slice()
+    if base_t.kind == TypeKind.Struct {
+        var sr = &c.sema.records.data[base_t.record]
+        var sdecl = c.tree.structs.data[sr.declaration]
+        var nid = find_assoc_type_node(c, sdecl.assoc_types, name)
+        if nid == NODE_NONE {
+            return fail(c, site_id, "unknown associated type")
+        }
+        var target = NODE_NONE
+        match nodes[nid].data {
+            AstData.AssocType(at) => target = at.target_type
+            else => {}
+        }
+        var saved = enter_type_scope(c, sdecl.module, sdecl.type_parameters,
+                                     sr.arguments.as_slice(), c.instantiation_depth + 1)
+        c.owner_struct = sr.declaration
+        c.owner_enum = ~0 as u32
+        var res = resolve_type_inner(c, target, allow_incomplete)
+        leave_type_scope(c, saved)
+        return res
+    }
+    if base_t.kind == TypeKind.TaggedUnion {
+        var su = &c.sema.unions.data[base_t.record]
+        var edecl = c.tree.enums.data[su.declaration]
+        var nid = find_assoc_type_node(c, edecl.assoc_types, name)
+        if nid == NODE_NONE {
+            return fail(c, site_id, "unknown associated type")
+        }
+        var target = NODE_NONE
+        match nodes[nid].data {
+            AstData.AssocType(at) => target = at.target_type
+            else => {}
+        }
+        var saved = enter_type_scope(c, edecl.module, edecl.type_parameters,
+                                     su.arguments.as_slice(), c.instantiation_depth + 1)
+        c.owner_struct = ~0 as u32
+        c.owner_enum = su.declaration
+        var res = resolve_type_inner(c, target, allow_incomplete)
+        leave_type_scope(c, saved)
+        return res
+    }
+    if is_enum(base_t) {
+        var edecl_idx = base_t.record - 1
+        var edecl = c.tree.enums.data[edecl_idx]
+        var nid = find_assoc_type_node(c, edecl.assoc_types, name)
+        if nid == NODE_NONE {
+            return fail(c, site_id, "unknown associated type")
+        }
+        var target = NODE_NONE
+        match nodes[nid].data {
+            AstData.AssocType(at) => target = at.target_type
+            else => {}
+        }
+        var no_args: Vec[SemaType]
+        var saved = enter_type_scope(c, edecl.module, edecl.type_parameters,
+                                     no_args.as_slice(), c.instantiation_depth + 1)
+        c.owner_struct = ~0 as u32
+        c.owner_enum = edecl_idx
+        var res = resolve_type_inner(c, target, allow_incomplete)
+        leave_type_scope(c, saved)
+        return res
+    }
+    return fail(c, site_id, "unknown associated type")
+}
+
+fun resolve_type_inner(c: *Checker, id: u32, allow_incomplete: bool): SemaType {
     if id == NODE_NONE || c.has_error {
         return simple_type(TypeKind.Void)
     }
@@ -363,10 +449,74 @@ pub fun resolve_type_inner(c: *Checker, id: u32, allow_incomplete: bool): SemaTy
             }
             return fail(c, id, "unknown type name")
         }
-        AstData.QualifiedType(_) => {
+        AstData.QualifiedType(r) => {
             var q: AstQualified
             if !find_qualified(c.tree, id, &q) {
-                return fail(c, id, "unknown qualified type")
+                var children = c.tree.children.as_slice()
+                if r.count < 2 {
+                    return fail(c, id, "unknown qualified type")
+                }
+                var part0 = children[r.first]
+                var name0 = node_ident_span(c.tree, part0)
+                var text0 = span_bytes(c.tree, name0)
+                var cur_t = empty_type()
+                var found_base = false
+                for var ti: u32 = 0; ti < c.type_parameters.count; ti += 1 {
+                    var tp_id = children[c.type_parameters.first + ti]
+                    if same_span(c.tree, name0, node_ident_span(c.tree, tp_id)) {
+                        cur_t = c.type_arguments[ti]
+                        found_base = true
+                        break
+                    }
+                }
+                if !found_base && text0 == "Self" && (c.owner_struct != (~0 as u32) || c.owner_enum != (~0 as u32)) {
+                    cur_t = resolve_self_type(c, part0, true)
+                    found_base = !c.has_error
+                }
+                if !found_base {
+                    var si = find_struct_idx(c, name0)
+                    if si != (~0 as u32) {
+                        if c.tree.structs.data[si].type_parameters.count > 0 {
+                            return fail(c, part0, "generic struct requires type arguments")
+                        }
+                        cur_t = simple_type(TypeKind.Struct)
+                        cur_t.record = si
+                        cur_t.record_size = c.sema.records.data[si].size
+                        found_base = true
+                    }
+                }
+                if !found_base {
+                    var ei = find_enum_idx(c, name0)
+                    if ei != (~0 as u32) {
+                        var edecl = c.tree.enums.data[ei]
+                        if edecl.type_parameters.count > 0 {
+                            return fail(c, part0, "generic enum requires type arguments")
+                        }
+                        if edecl.has_payload {
+                            cur_t = simple_type(TypeKind.TaggedUnion)
+                            cur_t.record = ei
+                            cur_t.record_size = c.sema.unions.data[ei].size
+                        } else {
+                            cur_t = resolve_enum_backing(c, edecl)
+                            cur_t.record = ei + 1
+                        }
+                        found_base = true
+                    }
+                }
+                if !found_base {
+                    if !c.has_error {
+                        return fail(c, id, "unknown qualified type")
+                    }
+                    return empty_type()
+                }
+                for var pi: u32 = 1; pi < r.count && !c.has_error; pi += 1 {
+                    var pname = span_bytes(c.tree, node_ident_span(c.tree, children[r.first + pi]))
+                    cur_t = resolve_assoc_type_on(c, id, cur_t, pname, allow_incomplete || (pi + 1 < r.count))
+                }
+                if !allow_incomplete && !c.has_error {
+                    cur_t = complete_type(c, cur_t)
+                }
+                return cur_t
             }
             if q.kind == AstBindingKind.Enum {
                 var enums = c.tree.enums.as_slice()

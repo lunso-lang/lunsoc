@@ -78,6 +78,12 @@ pub struct AstTypeParam {
     bounds: NodeRange
 }
 
+pub struct AstAssocType {
+    name: Span
+    bounds: NodeRange
+    target_type: u32
+}
+
 pub struct AstArrayType {
     elem: u32
     count: u32
@@ -189,6 +195,7 @@ pub enum AstData {
     Field(AstNamedType),
     Parameter(AstNamedType),
     TypeParam(AstTypeParam),
+    AssocType(AstAssocType),
     TypeName(u32),
     QualifiedType(NodeRange),
     ArrayType(AstArrayType),
@@ -253,6 +260,7 @@ pub struct AstFunction {
 pub struct AstStruct {
     name: Span
     fields: NodeRange
+    assoc_types: NodeRange
     type_parameters: NodeRange
     traits: NodeRange
     module: u32
@@ -262,6 +270,7 @@ pub struct AstStruct {
 pub struct AstEnum {
     name: Span
     cases: NodeRange
+    assoc_types: NodeRange
     type_parameters: NodeRange
     traits: NodeRange
     backing: u32
@@ -273,6 +282,7 @@ pub struct AstEnum {
 pub struct AstTrait {
     name: Span
     supertraits: NodeRange
+    assoc_types: NodeRange
     methods: NodeRange
     module: u32
     public: bool

@@ -1,0 +1,118 @@
+// expect-exit: 0
+// lunsoc-only
+
+import std.option.Option
+
+pub trait Iterator {
+    type Item
+    fun next(self: *Self): Option[Self.Item]
+}
+
+pub trait Iterable {
+    type Iter: Iterator
+    fun iter(self: *const Self): Self.Iter
+}
+
+struct RangeIter : Iterator {
+    type Item = i32
+    cur: i32
+    end: i32
+
+    pub fun next(self: *Self): Option[i32] {
+        if self.cur >= self.end {
+            return Option.None
+        }
+        var v = self.cur
+        self.cur += 1
+        return Option.Some(v)
+    }
+}
+
+struct MyRange : Iterable {
+    type Iter = RangeIter
+    start: i32
+    end: i32
+
+    pub fun iter(self: *const Self): RangeIter {
+        return RangeIter { cur: self.start, end: self.end }
+    }
+}
+
+struct PairIter[T] : Iterator {
+    type Item = T
+    a: T
+    b: T
+    idx: i32
+
+    pub fun next(self: *Self): Option[T] {
+        if self.idx == 0 {
+            self.idx = 1
+            return Option.Some(self.a)
+        }
+        if self.idx == 1 {
+            self.idx = 2
+            return Option.Some(self.b)
+        }
+        return Option.None
+    }
+}
+
+struct Pair[T] : Iterable {
+    type Iter = PairIter[T]
+    first: T
+    second: T
+
+    pub fun iter(self: *const Self): PairIter[T] {
+        return PairIter[T] { a: self.first, b: self.second, idx: 0 }
+    }
+}
+
+trait HasCode {
+    type Code: Eq
+    fun code(self: *const Self): Self.Code
+}
+
+enum Kind : u8, HasCode {
+    type Code = i32
+    Alpha,
+    Beta,
+
+    pub fun code(self: *const Self): i32 {
+        match *self {
+            Kind.Alpha => return 10
+            Kind.Beta => return 20
+        }
+    }
+}
+
+// Verify contextual `type` does not break fields named `type`
+struct Packet {
+    type: i32
+}
+
+fun first_iter_item[I: Iterator](it: *I): Option[I.Item] {
+    return it.next()
+}
+
+fun first_iterable_item[C: Iterable](col: *const C): Option[C.Iter.Item] {
+    var it = col.iter()
+    return it.next()
+}
+
+fun main(): i32 {
+    var r = MyRange { start: 3, end: 6 }
+    var ri = r.iter()
+    if first_iter_item(&ri).unwrap_or(-1) != 3 { return 1 }
+    if first_iterable_item(&r).unwrap_or(-1) != 3 { return 2 }
+
+    var p = Pair[i64] { first: 100, second: 200 }
+    if first_iterable_item(&p).unwrap_or(-1) != 100 { return 3 }
+
+    var k = Kind.Beta
+    if k.code() != 20 { return 4 }
+
+    var pkt = Packet { type: 7 }
+    if pkt.type != 7 { return 5 }
+
+    return 0
+}

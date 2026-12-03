@@ -1,0 +1,14 @@
+// expect-stderr: struct does not define required associated type
+
+trait Container {
+    type Item
+}
+
+struct Empty : Container {
+    x: i32
+}
+
+fun main(): i32 {
+    var e = Empty { x: 1 }
+    return e.x
+}
