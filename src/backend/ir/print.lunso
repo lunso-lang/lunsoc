@@ -1,0 +1,268 @@
+import std.fmt
+import std.io
+import frontend.ast.*
+import frontend.sema.*
+import backend.ir.*
+
+pub fun type_kind_name(k: TypeKind): []u8 {
+    match k {
+        TypeKind.Void => return "void"
+        TypeKind.Bool => return "bool"
+        TypeKind.I8 => return "i8"
+        TypeKind.I16 => return "i16"
+        TypeKind.I32 => return "i32"
+        TypeKind.I64 => return "i64"
+        TypeKind.U8 => return "u8"
+        TypeKind.U16 => return "u16"
+        TypeKind.U32 => return "u32"
+        TypeKind.U64 => return "u64"
+        TypeKind.F32 => return "f32"
+        TypeKind.F64 => return "f64"
+        TypeKind.Struct => return "struct"
+        TypeKind.Array => return "array"
+        TypeKind.Slice => return "slice"
+        TypeKind.Pointer => return "pointer"
+        else => return "invalid"
+    }
+}
+
+pub fun write_span(m: *IrModule, s: Span) {
+    io.write_bytes(1, m.source[(s.offset as i64)..((s.offset + s.length) as i64)])
+}
+
+pub fun write_type(m: *IrModule, t_in: SemaType) {
+    var t = t_in
+    var pts = m.pointees.as_slice()
+    var elems = m.elements.as_slice()
+    for {
+        if t.kind == TypeKind.Pointer {
+            io.print("*")
+            if t.read_only { io.print("const ") }
+            t = pts[t.pointee]
+        } else if t.kind == TypeKind.Array || t.kind == TypeKind.Slice {
+            if t.kind == TypeKind.Array {
+                io.print("[")
+                fmt.print_u64(1, t.length as u64)
+                io.print("]")
+            } else {
+                io.print("[]")
+            }
+            t = elems[t.element_type]
+        } else {
+            break
+        }
+    }
+    if t.kind == TypeKind.Struct {
+        var names = m.struct_names.as_slice()
+        write_span(m, names[t.record])
+    } else {
+        io.print(type_kind_name(t.kind))
+    }
+}
+
+pub fun op_name(op: IrOp): []u8 {
+    match op {
+        IrOp.Negate => return "neg"
+        IrOp.LogicalNot => return "not"
+        IrOp.BitNot => return "bit_not"
+        IrOp.Add => return "add"
+        IrOp.Subtract => return "sub"
+        IrOp.Multiply => return "mul"
+        IrOp.Divide => return "div"
+        IrOp.Remainder => return "rem"
+        IrOp.Equal => return "eq"
+        IrOp.NotEqual => return "ne"
+        IrOp.Less => return "lt"
+        IrOp.LessEqual => return "le"
+        IrOp.Greater => return "gt"
+        IrOp.GreaterEqual => return "ge"
+        IrOp.BitAnd => return "bit_and"
+        IrOp.BitOr => return "bit_or"
+        IrOp.BitXor => return "bit_xor"
+        IrOp.ShiftLeft => return "shl"
+        else => return "shr"
+    }
+}
+
+pub fun write_val(v: u32) {
+    io.print("%")
+    fmt.print_u64(1, v as u64)
+}
+
+pub fun write_lbl(l: u32) {
+    io.print("b")
+    fmt.print_u64(1, l as u64)
+}
+
+pub fun write_inst(m: *IrModule, inst: IrInstruction) {
+    if inst.op == IrOp.Label {
+        write_lbl(inst.a)
+        io.println(":")
+        return
+    }
+    io.print("    ")
+    if inst.result != 0 {
+        write_val(inst.result)
+        io.print(" = ")
+    }
+    if inst.op == IrOp.Number || inst.op == IrOp.Bool || inst.op == IrOp.Bytes || inst.op == IrOp.Immediate {
+        io.print("const.")
+        write_type(m, inst.type_info)
+        io.print(" ")
+        if inst.op == IrOp.Number {
+            if inst.c != 0 { io.print("-") }
+            write_span(m, Span { offset: inst.a, length: inst.b })
+        } else if inst.op == IrOp.Bytes {
+            write_span(m, Span { offset: inst.a, length: inst.b })
+        } else if inst.type_info.kind == TypeKind.Bool {
+            if inst.a != 0 { io.print("true") } else { io.print("false") }
+        } else {
+            var bits = ((inst.b as u64) << 32) | (inst.a as u64)
+            if is_signed(inst.type_info.kind) {
+                fmt.print_i64(1, bits as i64)
+            } else {
+                fmt.print_u64(1, bits)
+            }
+        }
+    } else if inst.op == IrOp.Load || inst.op == IrOp.Store {
+        if inst.op == IrOp.Load { io.print("load.") } else { io.print("store.") }
+        write_type(m, inst.type_info)
+        io.print(" $")
+        fmt.print_u64(1, inst.a as u64)
+        if inst.op == IrOp.Store {
+            io.print(", ")
+            write_val(inst.b)
+        }
+    } else if inst.op == IrOp.LocalAddress {
+        io.print("local_address.")
+        write_type(m, inst.type_info)
+        io.print(" $")
+        fmt.print_u64(1, inst.a as u64)
+    } else if inst.op == IrOp.StorageAlloc {
+        io.print("alloc.")
+        write_type(m, inst.type_info)
+    } else if inst.op == IrOp.StorageInit {
+        io.print("init.")
+        write_type(m, inst.type_info)
+        io.print(" ")
+        write_val(inst.a)
+        io.print(", ")
+        if inst.b != 0 { write_val(inst.b) } else { io.print("0") }
+    } else if inst.op == IrOp.Len || inst.op == IrOp.Data || inst.op == IrOp.WidenIndex || inst.op == IrOp.ArrayView || inst.op == IrOp.MemoryLoad {
+        if inst.op == IrOp.Len { io.print("len.") }
+        else if inst.op == IrOp.Data { io.print("data.") }
+        else if inst.op == IrOp.WidenIndex { io.print("widen_index.") }
+        else if inst.op == IrOp.ArrayView { io.print("array_view.") }
+        else { io.print("load_memory.") }
+        write_type(m, inst.type_info)
+        io.print(" ")
+        write_val(inst.a)
+    } else if inst.op == IrOp.Cast {
+        io.print("cast.")
+        write_type(m, inst.type_info)
+        io.print(" ")
+        io.print(type_kind_name(inst.b as TypeKind))
+        io.print(" ")
+        write_val(inst.a)
+    } else if inst.op == IrOp.FloatExtend {
+        io.print("extend.f64 ")
+        write_val(inst.a)
+    } else if inst.op == IrOp.FieldAddress {
+        io.print("field_address.")
+        write_type(m, inst.type_info)
+        io.print(" ")
+        write_val(inst.a)
+        io.print(", ")
+        fmt.print_u64(1, inst.b as u64)
+    } else if inst.op == IrOp.ElementAddress || inst.op == IrOp.PointerIndex || inst.op == IrOp.MemoryStore || inst.op == IrOp.Slice || inst.op == IrOp.PointerSlice {
+        if inst.op == IrOp.Slice { io.print("slice.") }
+        else if inst.op == IrOp.PointerSlice { io.print("pointer_slice.") }
+        else if inst.op == IrOp.ElementAddress { io.print("element_address.") }
+        else if inst.op == IrOp.PointerIndex { io.print("pointer_index.") }
+        else { io.print("store_memory.") }
+        write_type(m, inst.type_info)
+        io.print(" ")
+        write_val(inst.a)
+        io.print(", ")
+        write_val(inst.b)
+        if inst.op == IrOp.Slice || inst.op == IrOp.PointerSlice {
+            io.print(", ")
+            write_val(inst.c)
+        }
+    } else if inst.op == IrOp.Call {
+        var fns = m.functions.as_slice()
+        var args = m.arguments.as_slice()
+        io.print("call.")
+        write_type(m, inst.type_info)
+        io.print(" @")
+        write_span(m, fns[inst.a].name)
+        io.print("(")
+        for var i: u32 = 0; i < inst.c; i += 1 {
+            if i > 0 { io.print(", ") }
+            write_val(args[inst.b + i])
+        }
+        io.print(")")
+    } else if inst.op == IrOp.Jump {
+        io.print("jump ")
+        write_lbl(inst.a)
+    } else if inst.op == IrOp.Branch {
+        io.print("branch ")
+        write_val(inst.a)
+        io.print(", ")
+        write_lbl(inst.b)
+        io.print(", ")
+        write_lbl(inst.c)
+    } else if inst.op == IrOp.Return {
+        io.print("return")
+        if inst.a != 0 {
+            io.print(" ")
+            write_val(inst.a)
+        }
+    } else {
+        io.print(op_name(inst.op))
+        io.print(".")
+        write_type(m, inst.type_info)
+        io.print(" ")
+        write_val(inst.a)
+        if inst.b != 0 {
+            io.print(", ")
+            write_val(inst.b)
+        }
+    }
+    io.println("")
+}
+
+pub fun write(m: *IrModule) {
+    var fns = m.functions.as_slice()
+    var params = m.parameters.as_slice()
+    var insts = m.instructions.as_slice()
+    for i, fn in fns {
+        if fn.template_only { continue }
+        if i > 0 { io.println("") }
+        if fn.external { io.print("ext fun @") } else { io.print("fun @") }
+        write_span(m, fn.name)
+        io.print("(")
+        for var p: u32 = 0; p < fn.parameter_count; p += 1 {
+            if p > 0 { io.print(", ") }
+            if !fn.external {
+                io.print("$")
+                fmt.print_u64(1, p as u64)
+                io.print(": ")
+            }
+            write_type(m, params[fn.first_parameter + p])
+        }
+        io.print("): ")
+        write_type(m, fn.result)
+        if fn.external {
+            io.println("")
+            continue
+        }
+        io.print(" [slots ")
+        fmt.print_u64(1, fn.slot_count as u64)
+        io.println("] {")
+        for var j: u32 = 0; j < fn.instruction_count; j += 1 {
+            write_inst(m, insts[fn.first_instruction + j])
+        }
+        io.println("}")
+    }
+}

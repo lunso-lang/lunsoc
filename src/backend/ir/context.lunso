@@ -1,0 +1,212 @@
+import std.collections.Vec
+import frontend.ast.*
+import frontend.sema.*
+import backend.ir.*
+
+pub struct IrLoop {
+    break_label: u32
+    continue_label: u32
+    defer_base: u64
+}
+
+pub struct Lowering {
+    tree: *Ast
+    sem: *Sema
+    mod: *IrModule
+    next_value: u32
+    next_label: u32
+    current_fn: u32
+    loops: Vec[IrLoop]
+    defers: Vec[u32]
+    failed: bool
+    lower_statement_fn: fun(*Lowering, u32)
+}
+
+pub fun binary_ir_op(bop: BinaryOp): IrOp {
+    match bop {
+        BinaryOp.Add, BinaryOp.AssignAdd => return IrOp.Add
+        BinaryOp.Subtract, BinaryOp.AssignSubtract => return IrOp.Subtract
+        BinaryOp.Multiply, BinaryOp.AssignMultiply => return IrOp.Multiply
+        BinaryOp.Divide, BinaryOp.AssignDivide => return IrOp.Divide
+        BinaryOp.Remainder, BinaryOp.AssignRemainder => return IrOp.Remainder
+        BinaryOp.Equal => return IrOp.Equal
+        BinaryOp.NotEqual => return IrOp.NotEqual
+        BinaryOp.Less => return IrOp.Less
+        BinaryOp.LessEqual => return IrOp.LessEqual
+        BinaryOp.Greater => return IrOp.Greater
+        BinaryOp.GreaterEqual => return IrOp.GreaterEqual
+        BinaryOp.BitAnd, BinaryOp.AssignBitAnd => return IrOp.BitAnd
+        BinaryOp.BitOr, BinaryOp.AssignBitOr => return IrOp.BitOr
+        BinaryOp.BitXor, BinaryOp.AssignBitXor => return IrOp.BitXor
+        BinaryOp.ShiftLeft, BinaryOp.AssignShiftLeft => return IrOp.ShiftLeft
+        else => return IrOp.ShiftRight
+    }
+}
+
+pub fun emit(l: *Lowering, inst: IrInstruction) {
+    if !l.failed && l.mod.instructions.push(&inst) < 0 {
+        l.failed = true
+    }
+}
+
+pub fun emit_value(l: *Lowering, op: IrOp, t: SemaType, a: u32, b: u32, c: u32): u32 {
+    var id: u32 = 0
+    if t.kind != TypeKind.Void {
+        id = l.next_value
+        l.next_value += 1
+    }
+    emit(l, IrInstruction { op: op, type_info: t, result: id, a: a, b: b, c: c })
+    return id
+}
+
+pub fun new_label(l: *Lowering): u32 {
+    var id = l.next_label
+    l.next_label += 1
+    return id
+}
+
+pub fun emit_label(l: *Lowering, target: u32) {
+    emit(l, IrInstruction { op: IrOp.Label, type_info: empty_type(), result: 0, a: target, b: 0, c: 0 })
+}
+
+pub fun emit_jump(l: *Lowering, target: u32) {
+    emit(l, IrInstruction { op: IrOp.Jump, type_info: empty_type(), result: 0, a: target, b: 0, c: 0 })
+}
+
+pub fun emit_branch(l: *Lowering, cond: u32, yes: u32, no: u32) {
+    emit(l, IrInstruction { op: IrOp.Branch, type_info: empty_type(), result: 0, a: cond, b: yes, c: no })
+}
+
+pub fun emit_store(l: *Lowering, t: SemaType, slot: u32, val: u32) {
+    emit(l, IrInstruction { op: IrOp.Store, type_info: t, result: 0, a: slot, b: val, c: 0 })
+}
+
+pub fun uses_storage(t: SemaType): bool {
+    return t.kind == TypeKind.Array || t.kind == TypeKind.Struct || t.kind == TypeKind.Result || t.kind == TypeKind.TaggedUnion
+}
+
+pub fun make_result_type(l: *Lowering, inner: SemaType): SemaType {
+    var al: u32 = 8
+    if inner.kind == TypeKind.Struct && (inner.record as u64) < l.sem.records.len {
+        var ral = l.sem.records.data[inner.record].alignment
+        if ral > al { al = ral }
+    }
+    var val_off: u32 = 24
+    if al > 8 {
+        val_off = ((24 + al - 1) / al) * al
+    }
+    var sz = val_off + storage_size(inner)
+    var rem = sz % al
+    if rem != 0 {
+        sz += al - rem
+    }
+    var t = simple_type(TypeKind.Result)
+    t.length = val_off
+    t.record_size = sz
+    t.element = inner.kind
+    t.element_size = storage_size(inner)
+    return t
+}
+
+pub fun lower_node(l: *Lowering, id: u32): SemaNode {
+    if l.current_fn < (l.sem.functions.len as u32) {
+        var sf = &l.sem.functions.data[l.current_fn]
+        if sf.nodes.len > 0 {
+            var ast_fns = l.tree.functions.as_slice()
+            var first = ast_fns[sf.declaration].nodes.first
+            return sf.nodes.data[id - first]
+        }
+    }
+    var sn = l.sem.nodes.as_slice()
+    return sn[id]
+}
+
+pub fun lower_const(l: *Lowering, info: SemaNode): u32 {
+    var consts = l.sem.constants.as_slice()
+    var sc = consts[info.binding]
+    if sc.str_node != NODE_NONE {
+        var nodes = l.tree.nodes.as_slice()
+        var sn_node = nodes[sc.str_node]
+        var slen: u32 = 0
+        match sn_node.data {
+            AstData.String(slen_v) => slen = slen_v
+            else => {}
+        }
+        var st = lower_node(l, sc.str_node).type_info
+        var bytes = emit_value(l, IrOp.Bytes, st, sn_node.pos, slen, 0)
+        if info.type_info.kind == TypeKind.Slice {
+            return emit_value(l, IrOp.ArrayView, st, bytes, 0, 0)
+        }
+        return bytes
+    }
+    var op = IrOp.Immediate
+    if info.type_info.kind == TypeKind.Bool {
+        op = IrOp.Bool
+    }
+    return emit_value(l, op, info.type_info, sc.bits as u32, (sc.bits >> 32) as u32, 0)
+}
+
+
+pub fun emit_u64_imm(l: *Lowering, v: u64): u32 {
+    return emit_value(l, IrOp.Immediate, simple_type(TypeKind.U64), v as u32, (v >> 32) as u32, 0)
+}
+
+pub fun emit_hash_mix(l: *Lowering, h: u32, x: u32): u32 {
+    var u64_t = simple_type(TypeKind.U64)
+    var xored = emit_value(l, IrOp.BitXor, u64_t, h, x, 0)
+    var prime = emit_u64_imm(l, 1099511628211)
+    return emit_value(l, IrOp.Multiply, u64_t, xored, prime, 0)
+}
+
+pub fun find_struct_method_ir(l: *Lowering, t: SemaType, name: []u8): u32 {
+    if t.kind != TypeKind.Struct { return ~0 as u32 }
+    var sr = &l.sem.records.data[t.record]
+    var fdecls = l.tree.functions.as_slice()
+    var fns = l.sem.functions.as_slice()
+    for i, sf in fns {
+        var fd = fdecls[sf.declaration]
+        if fd.owner_struct != sr.declaration { continue }
+        var fn_bytes = l.tree.source[(fd.name.offset as i64)..((fd.name.offset + fd.name.length) as i64)]
+        if fn_bytes != name { continue }
+        if fd.type_parameters.count == 0 { return i as u32 }
+        if sf.arguments.len == sr.arguments.len {
+            var ok = true
+            for var ai: u64 = 0; ai < sf.arguments.len; ai += 1 {
+                if sf.arguments.data[ai].kind != sr.arguments.data[ai].kind ||
+                   sf.arguments.data[ai].record != sr.arguments.data[ai].record {
+                    ok = false
+                    break
+                }
+            }
+            if ok { return i as u32 }
+        }
+    }
+    return ~0 as u32
+}
+
+pub fun emit_call_2(l: *Lowering, ret_t: SemaType, fn_idx: u32, a0: u32, a1: u32): u32 {
+    var first = l.mod.arguments.len as u32
+    l.mod.arguments.push_value(a0)
+    l.mod.arguments.push_value(a1)
+    return emit_value(l, IrOp.Call, ret_t, fn_idx, first, 2)
+}
+
+pub fun emit_call_1(l: *Lowering, ret_t: SemaType, fn_idx: u32, a0: u32): u32 {
+    var first = l.mod.arguments.len as u32
+    l.mod.arguments.push_value(a0)
+    return emit_value(l, IrOp.Call, ret_t, fn_idx, first, 1)
+}
+
+pub fun emit_defers(l: *Lowering, base: u64) {
+    var i = l.defers.len
+    for i > base && !l.failed {
+        i -= 1
+        var top = l.defers.len
+        l.lower_statement_fn(l, l.defers.data[i])
+        if l.defers.len > top {
+            emit_defers(l, top)
+            l.defers.len = top
+        }
+    }
+}
+

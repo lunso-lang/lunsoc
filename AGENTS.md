@@ -26,7 +26,11 @@ Compilation pipeline: `lexer` -> `parser` -> `modules` -> `sema` -> `ir` -> `qbe
 - `src/frontend/sema/core.lunso` — Type resolution and layout, `const` evaluation, generic monomorphization, function signatures, and trait checking.
 - `src/frontend/sema/expr_stmt.lunso` — Expression, call, generic-inference, statement, match, and control-flow checking.
 - `src/frontend/sema/check.lunso` — Public `check` orchestrator. Preserves the semantic-analysis pass order from initialization through function-body checking.
-- `src/backend/ir.lunso` — Mid-level Lunso IR (`IrModule`, `IrFunction`, `IrInstruction`, `IrOp`). Lowers typed AST + `Sema` into IR (`lower`) and prints IR (`write`).
+- `src/backend/ir.lunso` — Public mid-level Lunso IR model (`IrModule`, `IrFunction`, `IrInstruction`, `IrOp`).
+- `src/backend/ir/context.lunso` — Internal lowering state (`Lowering`, `IrLoop`), instruction emission, constant lowering, and IR call/hash helpers.
+- `src/backend/ir/expr.lunso` — Expression, address, call, and structural `Eq`/`Hash` lowering (`lower_expression`, `lower_call`, `emit_eq_values`, `emit_hash_value`).
+- `src/backend/ir/lower.lunso` — Statement/control-flow lowering (`lower_statement`, `lower_if`, `lower_match`, `lower_loop`, `lower_for_in`) and public `lower` orchestrator.
+- `src/backend/ir/print.lunso` — IR text formatter (`write`).
 - `src/backend/qbe.lunso` — QBE backend (`write`). Emits QBE IL text from `ir.IrModule`.
 - `src/backend/native.lunso` — Native toolchain driver (`build`, `run_exe`, `NativeOptions`). Invokes `qbe`, assembler/`cc`, and linker (linking `std-linux-x86_64.o` and any `--link` objects), and executes temporary binaries for `--run`.
 
