@@ -743,19 +743,11 @@ pub fun resolve_trait_ref(c: *Checker, id: u32): u32 {
 }
 
 pub fun is_eq_trait(c: *Checker, tidx: u32): bool {
-    if tidx == BUILTIN_TRAIT_EQ { return true }
-    if tidx < (c.tree.traits.len as u32) {
-        return span_bytes(c.tree, c.tree.traits.data[tidx].name) == "Eq"
-    }
-    return false
+    return tidx == BUILTIN_TRAIT_EQ
 }
 
 pub fun is_hash_trait(c: *Checker, tidx: u32): bool {
-    if tidx == BUILTIN_TRAIT_HASH { return true }
-    if tidx < (c.tree.traits.len as u32) {
-        return span_bytes(c.tree, c.tree.traits.data[tidx].name) == "Hash"
-    }
-    return false
+    return tidx == BUILTIN_TRAIT_HASH
 }
 
 fun check_supertraits(c: *Checker, tidx: u32, states: *Vec[u8]) {
