@@ -178,6 +178,7 @@ pub struct AstBinary {
 pub enum AstData {
     Invalid,
     Function(u32),
+    Lambda(u32),
     Struct(u32),
     Enum(u32),
     EnumCase(AstEnumCase),
@@ -246,6 +247,7 @@ pub struct AstFunction {
     owner_trait: u32
     public: bool
     is_variadic: bool
+    is_lambda: bool
 }
 
 pub struct AstStruct {

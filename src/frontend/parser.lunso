@@ -461,6 +461,8 @@ fun parse_operand(p: *Parser): u32 {
     } else if tok.kind == lexer.TokenKind.Null {
         advance(p)
         return parse_postfix(p, add_node(p, tok, AstData.Null))
+    } else if tok.kind == lexer.TokenKind.Fun {
+        return parse_postfix(p, parse_lambda(p))
     } else {
         fail(p, "expected an expression")
         return ast.NODE_NONE
@@ -926,6 +928,8 @@ fun parse_block(p: *Parser): u32 {
     if !enter(p) {
         return ast.NODE_NONE
     }
+    var saved_group = p.group_depth
+    p.group_depth = 0
     var opening = expect_tok(p, lexer.TokenKind.LeftBrace, "expected '{' to start block")
     var mark = p.pending.len
     for !p.has_error && is_separator(p.current.kind) {
@@ -938,6 +942,7 @@ fun parse_block(p: *Parser): u32 {
         }
         finish_item(p, lexer.TokenKind.RightBrace, "expected a newline, ';', or '}' after statement")
     }
+    p.group_depth = saved_group
     expect_tok(p, lexer.TokenKind.RightBrace, "expected '}' to end block")
     var stmts = finish_children(p, mark)
     p.recursion_depth -= 1
@@ -1006,6 +1011,56 @@ fun parse_parameters(p: *Parser, out_variadic: *bool): ast.NodeRange {
     return finish_children(p, mark)
 }
 
+fun parse_lambda(p: *Parser): u32 {
+    var kw = expect_tok(p, lexer.TokenKind.Fun, "expected 'fun'")
+    var first_node = p.tree.nodes.len as u32
+    var is_variadic = false
+    var params = parse_parameters(p, &is_variadic)
+    if is_variadic && !p.has_error {
+        fail(p, "lambda cannot be variadic")
+    }
+    var ret_type = ast.NODE_NONE
+    if match_tok(p, lexer.TokenKind.Colon) {
+        ret_type = parse_type(p)
+    }
+    var body = ast.NODE_NONE
+    if match_tok(p, lexer.TokenKind.FatArrow) {
+        var expr_tok = p.current
+        var expr_id = parse_expression(p, PREC_ASSIGNMENT)
+        var mark = p.pending.len
+        if ret_type != ast.NODE_NONE {
+            push_child(p, add_node(p, expr_tok, AstData.Return(expr_id)))
+        } else {
+            push_child(p, expr_id)
+        }
+        body = add_node(p, expr_tok, AstData.Block(finish_children(p, mark)))
+    } else if p.current.kind == lexer.TokenKind.LeftBrace {
+        body = parse_block(p)
+    } else {
+        fail(p, "expected '=>' or '{' in lambda expression")
+    }
+    var fn = ast.AstFunction {
+        name: source_span(p, kw),
+        parameters: params,
+        type_parameters: ast.NodeRange { first: 0, count: 0 },
+        nodes: ast.NodeRange { first: first_node, count: (p.tree.nodes.len as u32) - first_node },
+        return_type: ret_type,
+        body: body,
+        module: p.module,
+        owner_struct: ~0 as u32,
+        owner_enum: ~0 as u32,
+        owner_trait: ~0 as u32,
+        public: false,
+        is_variadic: false,
+        is_lambda: true,
+    }
+    var idx = p.tree.functions.len as u32
+    if !p.has_error && p.tree.functions.push(&fn) < 0 {
+        fail(p, "could not allocate AST storage")
+    }
+    return add_node(p, kw, AstData.Lambda(idx))
+}
+
 fun parse_function(p: *Parser, public: bool): u32 {
     var start = p.current
     var external = match_tok(p, lexer.TokenKind.Ext)
@@ -1042,6 +1097,7 @@ fun parse_function(p: *Parser, public: bool): u32 {
         owner_trait: ~0 as u32,
         public: public,
         is_variadic: is_variadic,
+        is_lambda: false,
     }
     var idx = p.tree.functions.len as u32
     if !p.has_error && p.tree.functions.push(&fn) < 0 {
@@ -1127,6 +1183,7 @@ fun parse_trait(p: *Parser, public: bool): u32 {
             owner_trait: p.tree.traits.len as u32,
             public: mpub,
             is_variadic: is_variadic,
+            is_lambda: false,
         }
         var fidx = p.tree.functions.len as u32
         if !p.has_error && p.tree.functions.push(&fn) < 0 {

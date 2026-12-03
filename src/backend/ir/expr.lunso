@@ -527,6 +527,7 @@ pub fun lower_unconverted(l: *Lowering, id: u32): u32 {
     var node = nodes[id]
     var info = lower_node(l, id)
     match node.data {
+        AstData.Lambda(_) => return emit_value(l, IrOp.FnAddr, info.type_info, info.binding, 0, 0)
         AstData.Identifier(_) => {
             if info.is_const {
                 return lower_const(l, info)

@@ -408,7 +408,7 @@ pub fun find_const_idx(c: *Checker, name: Span): u32 {
 pub fun find_fn_idx(c: *Checker, name: Span): u32 {
     var list = c.tree.functions.as_slice()
     for i, item in list {
-        if item.owner_struct == (~0 as u32) && item.owner_enum == (~0 as u32) && item.owner_trait == (~0 as u32) && item.module == c.module && same_span(c.tree, item.name, name) {
+        if !item.is_lambda && item.owner_struct == (~0 as u32) && item.owner_enum == (~0 as u32) && item.owner_trait == (~0 as u32) && item.module == c.module && same_span(c.tree, item.name, name) {
             return i as u32
         }
     }

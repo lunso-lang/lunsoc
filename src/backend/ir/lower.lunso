@@ -440,7 +440,7 @@ pub fun lower(arena: *mem.Arena, tree: *Ast, sem: *Sema, out: *IrModule): bool {
         var fdecl = ast_fns[sf.declaration]
         var is_trait_template = fdecl.owner_trait != (~0 as u32) && sf.owner_record == (~0 as u32) && sf.owner_enum == (~0 as u32)
         var is_template = is_trait_template || (fdecl.type_parameters.count > 0 && sf.arguments.len == 0)
-        var is_spec = sf.owner_record != (~0 as u32) || (fdecl.owner_trait != (~0 as u32) && sf.owner_enum != (~0 as u32)) || (fdecl.type_parameters.count > 0 && sf.arguments.len > 0)
+        var is_spec = fdecl.is_lambda || sf.owner_record != (~0 as u32) || (fdecl.owner_trait != (~0 as u32) && sf.owner_enum != (~0 as u32)) || (fdecl.type_parameters.count > 0 && sf.arguments.len > 0)
         var first_param = out.parameters.len as u32
         var ptypes = sf.param_types.as_slice()
         for pt in ptypes {

@@ -462,6 +462,12 @@ pub fun check_expr(c: *Checker, id: u32, expected: SemaType): SemaType {
     var res = empty_type()
 
     match node.data {
+        AstData.Lambda(fi) => {
+            var sn = node_info(c, id)
+            sn.binding = fi
+            sn.is_fn_ref = true
+            res = make_fn_type(c, fi)
+        }
         AstData.Identifier(nlen) => {
             var name = node_span(c.tree, id, nlen)
             var text = span_bytes(c.tree, name)
