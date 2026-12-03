@@ -1,0 +1,93 @@
+// expect-exit: 0
+// lunsoc-only
+
+import std.slice
+
+struct Point : Eq, Ord {
+    x: i32
+    y: i32
+}
+
+struct Version : Eq, Ord {
+    major: i32
+    minor: i32
+    build: i32
+
+    pub fun cmp(self: *const Self, other: *const Self): i32 {
+        if self.major != other.major {
+            return self.major - other.major
+        }
+        return self.minor - other.minor
+    }
+}
+
+enum Value : Eq, Ord {
+    None,
+    Int(i64),
+    Pair(i32, i32),
+}
+
+fun max_of[T: Ord](a: T, b: T): T {
+    if a < b { return b }
+    return a
+}
+
+fun main(): i32 {
+    // Byte slice ordering
+    var s1: []const u8 = "abc"
+    var s2: []const u8 = "abd"
+    var s3: []const u8 = "ab"
+    if !(s1 < s2) { return 1 }
+    if !(s1 <= s1) { return 2 }
+    if !(s1 > s3) { return 3 }
+    if !(s2 >= s1) { return 4 }
+    if s1.cmp(&s2) >= 0 { return 5 }
+
+    // Auto-Ord on struct
+    var p1 = Point { x: 1, y: 10 }
+    var p2 = Point { x: 1, y: 20 }
+    var p3 = Point { x: 2, y: 0 }
+    if !(p1 < p2) { return 6 }
+    if !(p2 < p3) { return 7 }
+    if !(p3 > p1) { return 8 }
+    if !(p1 <= p1) { return 9 }
+    if !(p3 >= p2) { return 10 }
+    if p1.cmp(&p2) >= 0 { return 11 }
+
+    // Custom Ord override
+    var v1 = Version { major: 1, minor: 2, build: 999 }
+    var v2 = Version { major: 1, minor: 2, build: 1 }
+    var v3 = Version { major: 2, minor: 0, build: 0 }
+    if v1 < v2 || v1 > v2 { return 12 }
+    if !(v1 <= v2 && v1 >= v2) { return 13 }
+    if !(v1 < v3) { return 14 }
+
+    // TaggedUnion auto-Ord
+    var u1 = Value.None
+    var u2 = Value.Int(5)
+    var u3 = Value.Pair(1, 2)
+    var u4 = Value.Pair(1, 5)
+    if !(u1 < u2 && u2 < u3 && u3 < u4) { return 15 }
+
+    // Generic bound [T: Ord]
+    if max_of(p1, p3) != p3 { return 16 }
+    if max_of(10, 20) != 20 { return 17 }
+
+    // std.slice.sort_ord & is_sorted_ord
+    var nums = [5, 2, 9, 1, 7]
+    slice.sort_ord(nums[0..5])
+    if !slice.is_sorted_ord(nums[0..5]) { return 18 }
+    if nums[0] != 1 || nums[4] != 9 { return 19 }
+
+    var words: [3][]u8 = ["pear", "apple", "banana"]
+    slice.sort_ord(words[0..3])
+    if !slice.is_sorted_ord(words[0..3]) { return 20 }
+    if words[0] != "apple" || words[2] != "pear" { return 21 }
+
+    var pts = [p3, p1, p2]
+    slice.sort_ord(pts[0..3])
+    if !slice.is_sorted_ord(pts[0..3]) { return 22 }
+    if pts[0] != p1 || pts[2] != p3 { return 23 }
+
+    return 0
+}

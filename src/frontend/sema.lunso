@@ -46,6 +46,7 @@ pub enum SemaBuiltin : u8 {
     Fail,
     Eq,
     Hash,
+    Cmp,
 }
 
 pub struct SemaNode {
@@ -91,6 +92,7 @@ pub struct SemaRecord {
     state: u8
     auto_eq: bool
     auto_hash: bool
+    auto_ord: bool
     fields: Vec[SemaNode]
     arguments: Vec[SemaType]
 }
@@ -106,6 +108,7 @@ pub struct SemaUnion {
     state: u8
     auto_eq: bool
     auto_hash: bool
+    auto_ord: bool
     variants: Vec[SemaUnionVariant]
     arguments: Vec[SemaType]
 }

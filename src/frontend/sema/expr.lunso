@@ -445,6 +445,19 @@ pub fun check_builtin_hash_or_eq(c: *Checker, id: u32, app: u32, base_t: SemaTyp
         }
         return true
     }
+    if mbytes == "cmp" && cr.count == 2 && supports_ord(c, base_t) {
+        var arg_id = children[cr.first + 1]
+        var arg_t = check_expr(c, arg_id, empty_type())
+        if !c.has_error {
+            if arg_t.kind != TypeKind.Pointer || !same_type(c, c.sema.pointees.data[arg_t.pointee], base_t) {
+                *out_res = fail(c, arg_id, "cmp expects pointer to matching type")
+            } else {
+                node_info(c, id).builtin = SemaBuiltin.Cmp
+                *out_res = simple_type(TypeKind.I32)
+            }
+        }
+        return true
+    }
     return false
 }
 
@@ -1400,28 +1413,39 @@ pub fun check_expr(c: *Checker, id: u32, expected: SemaType): SemaType {
                             if rt.kind != cm { node_info(c, rhs_id).promotion = cm }
                             res = simple_type(TypeKind.Bool)
                         }
-                    } else if (is_byte_slice(lt) && is_byte_slice(rt)) && (bop == BinaryOp.Equal || bop == BinaryOp.NotEqual) {
+                    } else if is_byte_slice(lt) && is_byte_slice(rt) {
                         node_info(c, id).method_call = 1
                         res = simple_type(TypeKind.Bool)
-                    } else if is_byte_slice(lt) && rt.kind == TypeKind.Array && rt.element == TypeKind.U8 && (bop == BinaryOp.Equal || bop == BinaryOp.NotEqual) {
+                    } else if is_byte_slice(lt) && rt.kind == TypeKind.Array && rt.element == TypeKind.U8 {
                         node_info(c, rhs_id).borrow_array = true
                         node_info(c, id).method_call = 1
                         res = simple_type(TypeKind.Bool)
-                    } else if is_byte_slice(rt) && lt.kind == TypeKind.Array && lt.element == TypeKind.U8 && (bop == BinaryOp.Equal || bop == BinaryOp.NotEqual) {
+                    } else if is_byte_slice(rt) && lt.kind == TypeKind.Array && lt.element == TypeKind.U8 {
                         node_info(c, lhs_id).borrow_array = true
                         node_info(c, id).method_call = 1
                         res = simple_type(TypeKind.Bool)
                     } else if lt.kind != TypeKind.Null && same_type(c, lt, rt) {
                         if lt.kind == TypeKind.Struct || lt.kind == TypeKind.TaggedUnion {
-                            if bop != BinaryOp.Equal && bop != BinaryOp.NotEqual {
-                                res = fail(c, id, "ordered comparison not supported for struct or tagged union")
-                            } else if !supports_eq(c, lt) {
-                                res = fail(c, id, "type does not implement Eq")
+                            if bop == BinaryOp.Equal || bop == BinaryOp.NotEqual {
+                                if !supports_eq(c, lt) {
+                                    res = fail(c, id, "type does not implement Eq")
+                                } else {
+                                    var eq_fi = find_user_eq_method(c, lt)
+                                    if eq_fi != (~0 as u32) {
+                                        node_info(c, id).method_call = 2
+                                        node_info(c, id).binding = eq_fi
+                                    } else {
+                                        node_info(c, id).method_call = 1
+                                    }
+                                    res = simple_type(TypeKind.Bool)
+                                }
+                            } else if !supports_ord(c, lt) {
+                                res = fail(c, id, "type does not implement Ord")
                             } else {
-                                var eq_fi = find_user_eq_method(c, lt)
-                                if eq_fi != (~0 as u32) {
+                                var ord_fi = find_user_ord_method(c, lt)
+                                if ord_fi != (~0 as u32) {
                                     node_info(c, id).method_call = 2
-                                    node_info(c, id).binding = eq_fi
+                                    node_info(c, id).binding = ord_fi
                                 } else {
                                     node_info(c, id).method_call = 1
                                 }

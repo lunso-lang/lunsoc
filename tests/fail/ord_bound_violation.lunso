@@ -1,0 +1,14 @@
+// expect-stderr: type argument does not satisfy trait bound
+
+struct Plain {
+    x: i32
+}
+
+struct Box[T: Ord] {
+    val: T
+}
+
+fun main(): i32 {
+    var b = Box[Plain] { val: Plain { x: 1 } }
+    return b.val.x
+}

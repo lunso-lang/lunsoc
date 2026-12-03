@@ -120,6 +120,7 @@ pub fun specialize_record_with_args(c: *Checker, id: u32, decl: u32, args: Vec[S
         state: 0,
         auto_eq: false,
         auto_hash: false,
+        auto_ord: false,
         fields: Vec[SemaNode] { arena: c.arena },
         arguments: args,
     }
@@ -169,6 +170,7 @@ pub fun specialize_union_with_args(c: *Checker, id: u32, decl: u32, args: Vec[Se
         state: 0,
         auto_eq: false,
         auto_hash: false,
+        auto_ord: false,
         variants: Vec[SemaUnionVariant] { arena: c.arena },
         arguments: args,
     }

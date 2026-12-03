@@ -7,6 +7,7 @@ import frontend.sema.types.*
 
 pub const BUILTIN_TRAIT_EQ: u32 = 0xFFFFFFFE
 pub const BUILTIN_TRAIT_HASH: u32 = 0xFFFFFFFD
+pub const BUILTIN_TRAIT_ORD: u32 = 0xFFFFFFFC
 
 pub fun resolve_trait_ref(c: *Checker, id: u32): u32 {
     var nodes = c.tree.nodes.as_slice()
@@ -20,6 +21,7 @@ pub fun resolve_trait_ref(c: *Checker, id: u32): u32 {
             var text = span_bytes(c.tree, name)
             if text == "Eq" { return BUILTIN_TRAIT_EQ }
             if text == "Hash" { return BUILTIN_TRAIT_HASH }
+            if text == "Ord" { return BUILTIN_TRAIT_ORD }
             fail(c, id, "unknown trait")
             return ~0 as u32
         }
@@ -44,6 +46,10 @@ pub fun is_eq_trait(c: *Checker, tidx: u32): bool {
 
 pub fun is_hash_trait(c: *Checker, tidx: u32): bool {
     return tidx == BUILTIN_TRAIT_HASH
+}
+
+pub fun is_ord_trait(c: *Checker, tidx: u32): bool {
+    return tidx == BUILTIN_TRAIT_ORD
 }
 
 pub fun check_supertraits(c: *Checker, tidx: u32, states: *Vec[u8]) {
@@ -229,6 +235,10 @@ pub fun find_user_hash_method(c: *Checker, t: SemaType): u32 {
     return find_user_builtin_method(c, t, "hash", 1, TypeKind.U64)
 }
 
+pub fun find_user_ord_method(c: *Checker, t: SemaType): u32 {
+    return find_user_builtin_method(c, t, "cmp", 2, TypeKind.I32)
+}
+
 pub fun supports_eq(c: *Checker, t: SemaType): bool {
     if is_integer(t.kind) || is_float(t.kind) || t.kind == TypeKind.Bool || t.kind == TypeKind.Pointer || is_byte_slice(t) {
         return true
@@ -259,6 +269,21 @@ pub fun supports_hash(c: *Checker, t: SemaType): bool {
     return false
 }
 
+pub fun supports_ord(c: *Checker, t: SemaType): bool {
+    if is_integer(t.kind) || is_float(t.kind) || t.kind == TypeKind.Bool || t.kind == TypeKind.Pointer || is_byte_slice(t) {
+        return true
+    }
+    if t.kind == TypeKind.Struct {
+        resolve_struct_layout(c, t.record)
+        return c.sema.records.data[t.record].auto_ord || find_user_ord_method(c, t) != (~0 as u32)
+    }
+    if t.kind == TypeKind.TaggedUnion {
+        resolve_union_layout(c, t.record)
+        return c.sema.unions.data[t.record].auto_ord
+    }
+    return false
+}
+
 pub fun type_has_declared_trait(c: *Checker, traits: NodeRange, module: u32, target: u32): bool {
     var closure: Vec[TraitClosureEntry]
     collect_trait_closure(c, traits, module, &closure)
@@ -268,6 +293,7 @@ pub fun type_has_declared_trait(c: *Checker, traits: NodeRange, module: u32, tar
         if tidx == target { return true }
         if is_eq_trait(c, tidx) && is_eq_trait(c, target) { return true }
         if is_hash_trait(c, tidx) && is_hash_trait(c, target) { return true }
+        if is_ord_trait(c, tidx) && is_ord_trait(c, target) { return true }
     }
     return false
 }
@@ -278,6 +304,9 @@ pub fun type_satisfies_trait(c: *Checker, t: SemaType, tidx: u32): bool {
     }
     if is_hash_trait(c, tidx) {
         return supports_hash(c, t)
+    }
+    if is_ord_trait(c, tidx) {
+        return supports_ord(c, t)
     }
     if t.kind == TypeKind.Struct {
         resolve_struct_layout(c, t.record)
@@ -299,6 +328,7 @@ pub fun type_satisfies_trait(c: *Checker, t: SemaType, tidx: u32): bool {
 pub fun trait_name(c: *Checker, tidx: u32): []u8 {
     if tidx == BUILTIN_TRAIT_EQ { return "Eq" }
     if tidx == BUILTIN_TRAIT_HASH { return "Hash" }
+    if tidx == BUILTIN_TRAIT_ORD { return "Ord" }
     return span_bytes(c.tree, c.tree.traits.data[tidx].name)
 }
 
@@ -464,7 +494,7 @@ pub fun check_trait_method_conflicts(c: *Checker, owner_record: u32, owner_enum:
     }
     for entry in closure {
         var tidx = entry.index
-        if is_eq_trait(c, tidx) || is_hash_trait(c, tidx) { continue }
+        if is_eq_trait(c, tidx) || is_hash_trait(c, tidx) || is_ord_trait(c, tidx) { continue }
         var tr = c.tree.traits.data[tidx]
         for var mi: u32 = 0; mi < tr.methods.count; mi += 1 {
             var mnode_id = children[tr.methods.first + mi]
@@ -719,6 +749,17 @@ pub fun check_struct_traits(c: *Checker, rec_idx: u32) {
                 }
                 c.sema.records.data[rec_idx].auto_hash = true
             }
+        } else if is_ord_trait(c, tidx) {
+            if find_user_ord_method(c, self_t) == (~0 as u32) {
+                var fields = c.sema.records.data[rec_idx].fields.as_slice()
+                for f in fields {
+                    if !supports_ord(c, f.type_info) {
+                        fail(c, tnode, "struct field does not support Ord")
+                        return
+                    }
+                }
+                c.sema.records.data[rec_idx].auto_ord = true
+            }
         } else {
             check_type_trait_methods(c, self_t, tnode, tidx)
         }
@@ -768,6 +809,18 @@ pub fun check_union_traits(c: *Checker, u_idx: u32) {
                 }
             }
             c.sema.unions.data[u_idx].auto_hash = true
+        } else if is_ord_trait(c, tidx) {
+            var variants = c.sema.unions.data[u_idx].variants.as_slice()
+            for v in variants {
+                var fields = v.fields.as_slice()
+                for f in fields {
+                    if !supports_ord(c, f.type_info) {
+                        fail(c, tnode, "enum variant field does not support Ord")
+                        return
+                    }
+                }
+            }
+            c.sema.unions.data[u_idx].auto_ord = true
         } else if c.sema.functions.len >= c.tree.functions.len {
             check_type_trait_methods(c, self_t, tnode, tidx)
         }
@@ -789,7 +842,7 @@ pub fun check_plain_enum_traits(c: *Checker, enum_decl: u32) {
     for entry in closure.as_slice() {
         if c.has_error { return }
         var tidx = entry.index
-        if !is_eq_trait(c, tidx) && !is_hash_trait(c, tidx) && c.sema.functions.len >= c.tree.functions.len {
+        if !is_eq_trait(c, tidx) && !is_hash_trait(c, tidx) && !is_ord_trait(c, tidx) && c.sema.functions.len >= c.tree.functions.len {
             check_type_trait_methods(c, self_t, entry.site, tidx)
         }
     }
@@ -834,7 +887,7 @@ pub fun find_default_trait_method(c: *Checker, traits: NodeRange, module: u32, n
     for entry in closure.as_slice() {
         if c.has_error { return ~0 as u32 }
         var tidx = entry.index
-        if is_eq_trait(c, tidx) || is_hash_trait(c, tidx) { continue }
+        if is_eq_trait(c, tidx) || is_hash_trait(c, tidx) || is_ord_trait(c, tidx) { continue }
         var tr = c.tree.traits.data[tidx]
         for var mi: u32 = 0; mi < tr.methods.count; mi += 1 {
             var mnode_id = children[tr.methods.first + mi]

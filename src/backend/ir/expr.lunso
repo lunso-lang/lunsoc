@@ -182,6 +182,177 @@ pub fun emit_eq_values(l: *Lowering, t: SemaType, lhs: u32, rhs: u32): u32 {
     return emit_value(l, IrOp.Equal, t, lhs, rhs, 0)
 }
 
+fun emit_cmp_scalar(l: *Lowering, t: SemaType, lhs: u32, rhs: u32): u32 {
+    var i32_t = simple_type(TypeKind.I32)
+    var res_slot = emit_value(l, IrOp.StorageAlloc, i32_t, 0, 0, 0)
+    var zero = emit_value(l, IrOp.Immediate, i32_t, 0, 0, 0)
+    var one = emit_value(l, IrOp.Immediate, i32_t, 1, 0, 0)
+    var neg_one = emit_value(l, IrOp.Negate, i32_t, one, 0, 0)
+    emit(l, IrInstruction { op: IrOp.MemoryStore, type_info: i32_t, result: 0, a: res_slot, b: zero, c: 0 })
+    var lt_lbl = new_label(l)
+    var chk_gt = new_label(l)
+    var gt_lbl = new_label(l)
+    var done_lbl = new_label(l)
+    var is_lt = emit_value(l, IrOp.Less, t, lhs, rhs, 0)
+    emit_branch(l, is_lt, lt_lbl, chk_gt)
+    emit_label(l, lt_lbl)
+    emit(l, IrInstruction { op: IrOp.MemoryStore, type_info: i32_t, result: 0, a: res_slot, b: neg_one, c: 0 })
+    emit_jump(l, done_lbl)
+    emit_label(l, chk_gt)
+    var is_gt = emit_value(l, IrOp.Greater, t, lhs, rhs, 0)
+    emit_branch(l, is_gt, gt_lbl, done_lbl)
+    emit_label(l, gt_lbl)
+    emit(l, IrInstruction { op: IrOp.MemoryStore, type_info: i32_t, result: 0, a: res_slot, b: one, c: 0 })
+    emit_jump(l, done_lbl)
+    emit_label(l, done_lbl)
+    return emit_value(l, IrOp.MemoryLoad, i32_t, res_slot, 0, 0)
+}
+
+pub fun emit_cmp_values(l: *Lowering, t: SemaType, lhs: u32, rhs: u32): u32 {
+    var i32_t = simple_type(TypeKind.I32)
+    if t.kind == TypeKind.Slice {
+        var u64_t = simple_type(TypeKind.U64)
+        var u8_t = simple_type(TypeKind.U8)
+        var ptr_t = simple_type(TypeKind.Pointer)
+        var len_l = emit_value(l, IrOp.Len, t, lhs, 0, 0)
+        var len_r = emit_value(l, IrOp.Len, t, rhs, 0, 0)
+        var data_l = emit_value(l, IrOp.Data, t, lhs, 0, 0)
+        var data_r = emit_value(l, IrOp.Data, t, rhs, 0, 0)
+        var zero_i32 = emit_value(l, IrOp.Immediate, i32_t, 0, 0, 0)
+        var res_slot = emit_value(l, IrOp.StorageAlloc, i32_t, 0, 0, 0)
+        emit(l, IrInstruction { op: IrOp.MemoryStore, type_info: i32_t, result: 0, a: res_slot, b: zero_i32, c: 0 })
+        var min_len_slot = emit_value(l, IrOp.StorageAlloc, u64_t, 0, 0, 0)
+        emit(l, IrInstruction { op: IrOp.MemoryStore, type_info: u64_t, result: 0, a: min_len_slot, b: len_l, c: 0 })
+        var r_shorter = emit_value(l, IrOp.Less, u64_t, len_r, len_l, 0)
+        var set_min_r = new_label(l)
+        var start_loop = new_label(l)
+        emit_branch(l, r_shorter, set_min_r, start_loop)
+        emit_label(l, set_min_r)
+        emit(l, IrInstruction { op: IrOp.MemoryStore, type_info: u64_t, result: 0, a: min_len_slot, b: len_r, c: 0 })
+        emit_jump(l, start_loop)
+
+        emit_label(l, start_loop)
+        var min_len = emit_value(l, IrOp.MemoryLoad, u64_t, min_len_slot, 0, 0)
+        var idx_slot = emit_value(l, IrOp.StorageAlloc, u64_t, 0, 0, 0)
+        var zero_u64 = emit_u64_imm(l, 0)
+        emit(l, IrInstruction { op: IrOp.MemoryStore, type_info: u64_t, result: 0, a: idx_slot, b: zero_u64, c: 0 })
+        var loop_hdr = new_label(l)
+        var loop_body = new_label(l)
+        var cmp_len_lbl = new_label(l)
+        var done_lbl = new_label(l)
+        emit_jump(l, loop_hdr)
+
+        emit_label(l, loop_hdr)
+        var idx = emit_value(l, IrOp.MemoryLoad, u64_t, idx_slot, 0, 0)
+        var cond = emit_value(l, IrOp.Less, u64_t, idx, min_len, 0)
+        emit_branch(l, cond, loop_body, cmp_len_lbl)
+
+        emit_label(l, loop_body)
+        var pl = emit_value(l, IrOp.PointerIndex, u8_t, data_l, idx, 1)
+        var pr = emit_value(l, IrOp.PointerIndex, u8_t, data_r, idx, 1)
+        var bl = emit_value(l, IrOp.MemoryLoad, u8_t, pl, 0, 0)
+        var br = emit_value(l, IrOp.MemoryLoad, u8_t, pr, 0, 0)
+        var bcmp = emit_cmp_scalar(l, u8_t, bl, br)
+        emit(l, IrInstruction { op: IrOp.MemoryStore, type_info: i32_t, result: 0, a: res_slot, b: bcmp, c: 0 })
+        var b_eq = emit_value(l, IrOp.Equal, i32_t, bcmp, zero_i32, 0)
+        var next_lbl = new_label(l)
+        emit_branch(l, b_eq, next_lbl, done_lbl)
+
+        emit_label(l, next_lbl)
+        var next_idx = emit_value(l, IrOp.Add, u64_t, idx, emit_u64_imm(l, 1), 0)
+        emit(l, IrInstruction { op: IrOp.MemoryStore, type_info: u64_t, result: 0, a: idx_slot, b: next_idx, c: 0 })
+        emit_jump(l, loop_hdr)
+
+        emit_label(l, cmp_len_lbl)
+        var lcmp = emit_cmp_scalar(l, u64_t, len_l, len_r)
+        emit(l, IrInstruction { op: IrOp.MemoryStore, type_info: i32_t, result: 0, a: res_slot, b: lcmp, c: 0 })
+        emit_jump(l, done_lbl)
+
+        emit_label(l, done_lbl)
+        return emit_value(l, IrOp.MemoryLoad, i32_t, res_slot, 0, 0)
+    }
+    if t.kind == TypeKind.Struct {
+        var sr = &l.sem.records.data[t.record]
+        if !sr.auto_ord {
+            var fi = find_struct_method_ir(l, t, "cmp")
+            return emit_call_2(l, i32_t, fi, lhs, rhs)
+        }
+        var res_slot = emit_value(l, IrOp.StorageAlloc, i32_t, 0, 0, 0)
+        var zero = emit_value(l, IrOp.Immediate, i32_t, 0, 0, 0)
+        emit(l, IrInstruction { op: IrOp.MemoryStore, type_info: i32_t, result: 0, a: res_slot, b: zero, c: 0 })
+        var done_lbl = new_label(l)
+        var ptr_t = simple_type(TypeKind.Pointer)
+        var fields = sr.fields.as_slice()
+        for f in fields {
+            var al = emit_value(l, IrOp.FieldAddress, ptr_t, lhs, f.binding, 0)
+            var ar = emit_value(l, IrOp.FieldAddress, ptr_t, rhs, f.binding, 0)
+            var vl = al
+            var vr = ar
+            if !uses_storage(f.type_info) {
+                vl = emit_value(l, IrOp.MemoryLoad, f.type_info, al, 0, 0)
+                vr = emit_value(l, IrOp.MemoryLoad, f.type_info, ar, 0, 0)
+            }
+            var fcmp = emit_cmp_values(l, f.type_info, vl, vr)
+            emit(l, IrInstruction { op: IrOp.MemoryStore, type_info: i32_t, result: 0, a: res_slot, b: fcmp, c: 0 })
+            var f_eq = emit_value(l, IrOp.Equal, i32_t, fcmp, zero, 0)
+            var next_f = new_label(l)
+            emit_branch(l, f_eq, next_f, done_lbl)
+            emit_label(l, next_f)
+        }
+        emit_jump(l, done_lbl)
+        emit_label(l, done_lbl)
+        return emit_value(l, IrOp.MemoryLoad, i32_t, res_slot, 0, 0)
+    }
+    if t.kind == TypeKind.TaggedUnion {
+        var u32_t = simple_type(TypeKind.U32)
+        var ptr_t = simple_type(TypeKind.Pointer)
+        var zero = emit_value(l, IrOp.Immediate, i32_t, 0, 0, 0)
+        var res_slot = emit_value(l, IrOp.StorageAlloc, i32_t, 0, 0, 0)
+        var tl = emit_value(l, IrOp.MemoryLoad, u32_t, lhs, 0, 0)
+        var tr = emit_value(l, IrOp.MemoryLoad, u32_t, rhs, 0, 0)
+        var tcmp = emit_cmp_scalar(l, u32_t, tl, tr)
+        emit(l, IrInstruction { op: IrOp.MemoryStore, type_info: i32_t, result: 0, a: res_slot, b: tcmp, c: 0 })
+        var tag_eq = emit_value(l, IrOp.Equal, i32_t, tcmp, zero, 0)
+        var chk_vars = new_label(l)
+        var done_lbl = new_label(l)
+        emit_branch(l, tag_eq, chk_vars, done_lbl)
+
+        emit_label(l, chk_vars)
+        var su = &l.sem.unions.data[t.record]
+        for var vi: u32 = 0; vi < (su.variants.len as u32); vi += 1 {
+            var v_imm = emit_value(l, IrOp.Immediate, u32_t, vi, 0, 0)
+            var is_v = emit_value(l, IrOp.Equal, u32_t, tl, v_imm, 0)
+            var v_body = new_label(l)
+            var v_next = new_label(l)
+            emit_branch(l, is_v, v_body, v_next)
+            emit_label(l, v_body)
+            var fields = su.variants.data[vi].fields.as_slice()
+            for f in fields {
+                var al = emit_value(l, IrOp.FieldAddress, ptr_t, lhs, f.binding, 0)
+                var ar = emit_value(l, IrOp.FieldAddress, ptr_t, rhs, f.binding, 0)
+                var vl = al
+                var vr = ar
+                if !uses_storage(f.type_info) {
+                    vl = emit_value(l, IrOp.MemoryLoad, f.type_info, al, 0, 0)
+                    vr = emit_value(l, IrOp.MemoryLoad, f.type_info, ar, 0, 0)
+                }
+                var fcmp = emit_cmp_values(l, f.type_info, vl, vr)
+                emit(l, IrInstruction { op: IrOp.MemoryStore, type_info: i32_t, result: 0, a: res_slot, b: fcmp, c: 0 })
+                var f_eq = emit_value(l, IrOp.Equal, i32_t, fcmp, zero, 0)
+                var next_f = new_label(l)
+                emit_branch(l, f_eq, next_f, done_lbl)
+                emit_label(l, next_f)
+            }
+            emit_jump(l, done_lbl)
+            emit_label(l, v_next)
+        }
+        emit_jump(l, done_lbl)
+        emit_label(l, done_lbl)
+        return emit_value(l, IrOp.MemoryLoad, i32_t, res_slot, 0, 0)
+    }
+    return emit_cmp_scalar(l, t, lhs, rhs)
+}
+
 pub fun emit_hash_value(l: *Lowering, t: SemaType, val: u32): u32 {
     var u64_t = simple_type(TypeKind.U64)
     var fnv_init = emit_u64_imm(l, 14695981039346656037)
@@ -313,7 +484,7 @@ pub fun lower_call(l: *Lowering, id: u32): u32 {
         }
         return emit_hash_value(l, recv_t, recv_val)
     }
-    if info.builtin == SemaBuiltin.Eq {
+    if info.builtin == SemaBuiltin.Eq || info.builtin == SemaBuiltin.Cmp {
         var recv_id = NODE_NONE
         match nodes[children[cr.first]].data {
             AstData.Member(m) => recv_id = m.base
@@ -333,6 +504,9 @@ pub fun lower_call(l: *Lowering, id: u32): u32 {
         var rhs = rhs_ptr
         if !uses_storage(base_t) {
             rhs = emit_value(l, IrOp.MemoryLoad, base_t, rhs_ptr, 0, 0)
+        }
+        if info.builtin == SemaBuiltin.Cmp {
+            return emit_cmp_values(l, base_t, lhs, rhs)
         }
         return emit_eq_values(l, base_t, lhs, rhs)
     }
@@ -832,21 +1006,36 @@ pub fun lower_unconverted(l: *Lowering, id: u32): u32 {
             var left = lower_expression(l, lhs_id)
             var right = lower_expression(l, rhs_id)
             var linfo = lower_node(l, lhs_id)
-            if (bop == BinaryOp.Equal || bop == BinaryOp.NotEqual) && info.method_call != 0 {
-                var eq_res: u32 = 0
-                if info.method_call == 2 {
-                    eq_res = emit_call_2(l, simple_type(TypeKind.Bool), info.binding, left, right)
-                } else {
-                    var eq_t = linfo.type_info
-                    if linfo.borrow_array {
-                        eq_t = lower_node(l, rhs_id).type_info
+            if (bop as u8) >= (BinaryOp.Equal as u8) && (bop as u8) <= (BinaryOp.GreaterEqual as u8) && info.method_call != 0 {
+                if bop == BinaryOp.Equal || bop == BinaryOp.NotEqual {
+                    var eq_res: u32 = 0
+                    if info.method_call == 2 {
+                        eq_res = emit_call_2(l, simple_type(TypeKind.Bool), info.binding, left, right)
+                    } else {
+                        var eq_t = linfo.type_info
+                        if linfo.borrow_array {
+                            eq_t = lower_node(l, rhs_id).type_info
+                        }
+                        eq_res = emit_eq_values(l, eq_t, left, right)
                     }
-                    eq_res = emit_eq_values(l, eq_t, left, right)
+                    if bop == BinaryOp.NotEqual {
+                        eq_res = emit_value(l, IrOp.LogicalNot, simple_type(TypeKind.Bool), eq_res, 0, 0)
+                    }
+                    return eq_res
                 }
-                if bop == BinaryOp.NotEqual {
-                    eq_res = emit_value(l, IrOp.LogicalNot, simple_type(TypeKind.Bool), eq_res, 0, 0)
+                var i32_t = simple_type(TypeKind.I32)
+                var cmp_res: u32 = 0
+                if info.method_call == 2 {
+                    cmp_res = emit_call_2(l, i32_t, info.binding, left, right)
+                } else {
+                    var cmp_t = linfo.type_info
+                    if linfo.borrow_array {
+                        cmp_t = lower_node(l, rhs_id).type_info
+                    }
+                    cmp_res = emit_cmp_values(l, cmp_t, left, right)
                 }
-                return eq_res
+                var zero = emit_value(l, IrOp.Immediate, i32_t, 0, 0, 0)
+                return emit_value(l, binary_ir_op(bop), i32_t, cmp_res, zero, 0)
             }
             var op_type = linfo.type_info
             if linfo.promotion != TypeKind.Invalid {
