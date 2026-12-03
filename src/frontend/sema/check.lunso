@@ -6,7 +6,7 @@ import frontend.sema.context.*
 import frontend.sema.types.*
 import frontend.sema.traits.*
 import frontend.sema.const_eval.*
-import frontend.sema.expr_stmt.*
+import frontend.sema.stmt.*
 
 pub fun check(arena: *mem.Arena, tree: *Ast, out: *Sema, err: *SemaError): bool {
     if out.nodes.init(arena, tree.nodes.len + 1) < 0 { return false }
@@ -59,6 +59,7 @@ pub fun check(arena: *mem.Arena, tree: *Ast, out: *Sema, err: *SemaError): bool 
     c.check_generic_bounds_fn = check_generic_bounds
     c.check_struct_traits_fn = check_struct_traits
     c.check_union_traits_fn = check_union_traits
+    c.check_block_fn = check_block
     c.locals.init(arena, 64)
     c.loops.init(arena, 8)
 

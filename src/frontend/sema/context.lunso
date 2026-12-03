@@ -43,6 +43,7 @@ pub struct Checker {
     check_generic_bounds_fn: fun(*Checker, u32, NodeRange, u32, []SemaType): bool
     check_struct_traits_fn: fun(*Checker, u32)
     check_union_traits_fn: fun(*Checker, u32)
+    check_block_fn: fun(*Checker, u32): bool
 }
 
 pub struct TypeScope {

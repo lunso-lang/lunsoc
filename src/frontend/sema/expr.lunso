@@ -6,7 +6,7 @@ import frontend.sema.types.*
 import frontend.sema.traits.*
 import frontend.sema.const_eval.*
 
-fun check_value(c: *Checker, id: u32, expected: SemaType): SemaType {
+pub fun check_value(c: *Checker, id: u32, expected: SemaType): SemaType {
     var t = check_expr(c, id, expected)
     if c.has_error || expected.kind == TypeKind.Invalid {
         return t
@@ -74,7 +74,7 @@ fun check_value(c: *Checker, id: u32, expected: SemaType): SemaType {
     }
     return fail(c, id, "type mismatch")
 }
-fun is_writable_lvalue(c: *Checker, id: u32): bool {
+pub fun is_writable_lvalue(c: *Checker, id: u32): bool {
     var nodes = c.tree.nodes.as_slice()
     var cur = id
     for {
@@ -117,7 +117,7 @@ fun is_writable_lvalue(c: *Checker, id: u32): bool {
         else => return false
     }
 }
-fun unify_param_ast(c: *Checker, param_ast: u32, actual: SemaType, fdecl: AstFunction, inferred: *Vec[SemaType]) {
+pub fun unify_param_ast(c: *Checker, param_ast: u32, actual: SemaType, fdecl: AstFunction, inferred: *Vec[SemaType]) {
     if param_ast == NODE_NONE || actual.kind == TypeKind.Invalid {
         return
     }
@@ -212,7 +212,7 @@ fun unify_param_ast(c: *Checker, param_ast: u32, actual: SemaType, fdecl: AstFun
     }
 }
 
-fun check_variadic_call_args(c: *Checker, args_first: u32, arg_count: u32, ptypes: []SemaType, param_offset: u32) {
+pub fun check_variadic_call_args(c: *Checker, args_first: u32, arg_count: u32, ptypes: []SemaType, param_offset: u32) {
     var nodes = c.tree.nodes.as_slice()
     var children = c.tree.children.as_slice()
     var fixed = (len(ptypes) as u32) - 1 - param_offset
@@ -242,7 +242,7 @@ fun check_variadic_call_args(c: *Checker, args_first: u32, arg_count: u32, ptype
     }
 }
 
-fun normalize_inference_arg_type(c: *Checker, arg_id: u32, param_ast: u32,
+pub fun normalize_inference_arg_type(c: *Checker, arg_id: u32, param_ast: u32,
                                  fdecl: AstFunction, actual: SemaType): SemaType {
     if actual.kind != TypeKind.Array || actual.element != TypeKind.U8 { return actual }
     var nodes = c.tree.nodes.as_slice()
@@ -275,7 +275,7 @@ fun normalize_inference_arg_type(c: *Checker, arg_id: u32, param_ast: u32,
     return result
 }
 
-fun infer_method_type_args(c: *Checker, call_id: u32, decl_idx: u32, struct_args: Vec[SemaType], out_args: *Vec[SemaType]): bool {
+pub fun infer_method_type_args(c: *Checker, call_id: u32, decl_idx: u32, struct_args: Vec[SemaType], out_args: *Vec[SemaType]): bool {
     var nodes = c.tree.nodes.as_slice()
     var children = c.tree.children.as_slice()
     var cr = NodeRange { first: 0, count: 0 }
@@ -320,7 +320,7 @@ fun infer_method_type_args(c: *Checker, call_id: u32, decl_idx: u32, struct_args
     return true
 }
 
-fun infer_function_type_args(c: *Checker, call_id: u32, decl_idx: u32, out_args: *Vec[SemaType]): bool {
+pub fun infer_function_type_args(c: *Checker, call_id: u32, decl_idx: u32, out_args: *Vec[SemaType]): bool {
     var nodes = c.tree.nodes.as_slice()
     var children = c.tree.children.as_slice()
     var cr = NodeRange { first: 0, count: 0 }
@@ -361,7 +361,7 @@ fun infer_function_type_args(c: *Checker, call_id: u32, decl_idx: u32, out_args:
     return true
 }
 
-fun is_literal_expr(tree: *Ast, id: u32): bool {
+pub fun is_literal_expr(tree: *Ast, id: u32): bool {
     var nodes = tree.nodes.as_slice()
     var cur = id
     for cur != NODE_NONE {
@@ -382,7 +382,7 @@ fun is_literal_expr(tree: *Ast, id: u32): bool {
     return false
 }
 
-fun make_fn_type(c: *Checker, fi: u32): SemaType {
+pub fun make_fn_type(c: *Checker, fi: u32): SemaType {
     var sf = &c.sema.functions.data[fi]
     var sft = SemaFuncType {
         params: Vec[SemaType] { arena: c.arena },
@@ -399,7 +399,7 @@ fun make_fn_type(c: *Checker, fi: u32): SemaType {
     return t
 }
 
-fun check_indirect_call(c: *Checker, call_id: u32, callee_t: SemaType): SemaType {
+pub fun check_indirect_call(c: *Checker, call_id: u32, callee_t: SemaType): SemaType {
     if callee_t.kind != TypeKind.Func {
         return fail(c, call_id, "expression is not callable")
     }
@@ -424,7 +424,7 @@ fun check_indirect_call(c: *Checker, call_id: u32, callee_t: SemaType): SemaType
     return ft.result
 }
 
-fun check_builtin_hash_or_eq(c: *Checker, id: u32, app: u32, base_t: SemaType, mbytes: []u8,
+pub fun check_builtin_hash_or_eq(c: *Checker, id: u32, app: u32, base_t: SemaType, mbytes: []u8,
                               cr: NodeRange, children: []u32, out_res: *SemaType): bool {
     if app != NODE_NONE { return false }
     if mbytes == "hash" && cr.count == 1 && supports_hash(c, base_t) {
@@ -448,7 +448,7 @@ fun check_builtin_hash_or_eq(c: *Checker, id: u32, app: u32, base_t: SemaType, m
     return false
 }
 
-fun check_expr(c: *Checker, id: u32, expected: SemaType): SemaType {
+pub fun check_expr(c: *Checker, id: u32, expected: SemaType): SemaType {
     if id == NODE_NONE || c.has_error {
         return empty_type()
     }
@@ -1190,7 +1190,7 @@ fun check_expr(c: *Checker, id: u32, expected: SemaType): SemaType {
                             c.locals.push(&elv)
                             node_info(c, id).binding = eslot
                         }
-                        var bf = check_block(c, oeh.handler)
+                        var bf = c.check_block_fn(c, oeh.handler)
                         c.scope_depth -= 1
                         c.locals.len = saved_locals
                         if !c.has_error && inner_t.kind != TypeKind.Void && bf {
@@ -1474,587 +1474,3 @@ fun check_expr(c: *Checker, id: u32, expected: SemaType): SemaType {
     return res
 }
 
-fun check_statement(c: *Checker, id: u32): bool {
-    if id == NODE_NONE || c.has_error {
-        return true
-    }
-    var nodes = c.tree.nodes.as_slice()
-    var node = nodes[id]
-    var falls = true
-    match node.data {
-        AstData.Block(_) => falls = check_block(c, id)
-        AstData.Defer(stmt_id) => {
-            var saved_in_defer = c.in_defer
-            var saved_loop_base = c.defer_loop_base
-            c.in_defer = true
-            c.defer_loop_base = c.loops.len
-            check_statement(c, stmt_id)
-            c.in_defer = saved_in_defer
-            c.defer_loop_base = saved_loop_base
-            falls = true
-        }
-        AstData.Return(val_id) => {
-            if c.in_defer {
-                fail(c, id, "cannot return from defer")
-            }
-            if val_id == NODE_NONE {
-                if c.current_return.kind == TypeKind.Result {
-                    var inner = c.sema.elements.data[c.current_return.element_type]
-                    if inner.kind != TypeKind.Void {
-                        fail(c, id, "non-void function must return a value")
-                    }
-                } else if c.current_return.kind != TypeKind.Void {
-                    fail(c, id, "non-void function must return a value")
-                }
-            } else {
-                if c.current_return.kind == TypeKind.Void {
-                    fail(c, id, "void function cannot return a value")
-                } else {
-                    check_value(c, val_id, c.current_return)
-                }
-            }
-            falls = false
-        }
-        AstData.Break(lbl_id) => {
-            if c.loops.len == 0 {
-                fail(c, id, "break must be inside a loop")
-            } else {
-                var target = (c.loops.len - 1) as i64
-                if lbl_id != NODE_NONE {
-                    var lbl = node_ident_span(c.tree, lbl_id)
-                    var loops = c.loops.as_slice()
-                    target = -1
-                    var k = len(loops) - 1
-                    for k >= 0 {
-                        if loops[k].label.length > 0 && same_span(c.tree, loops[k].label, lbl) {
-                            target = k
-                            break
-                        }
-                        k -= 1
-                    }
-                    if target < 0 {
-                        fail(c, lbl_id, "unknown loop label")
-                        target = 0
-                    }
-                }
-                if c.in_defer && (target as u64) < c.defer_loop_base {
-                    fail(c, id, "cannot break or continue out of defer")
-                }
-                node_info(c, id).binding = target as u32
-                var lptr = c.loops.data
-                lptr[target].has_break = true
-            }
-            falls = false
-        }
-        AstData.Continue(lbl_id) => {
-            if c.loops.len == 0 {
-                fail(c, id, "continue must be inside a loop")
-            } else {
-                var target = (c.loops.len - 1) as i64
-                if lbl_id != NODE_NONE {
-                    var lbl = node_ident_span(c.tree, lbl_id)
-                    var loops = c.loops.as_slice()
-                    target = -1
-                    var k = len(loops) - 1
-                    for k >= 0 {
-                        if loops[k].label.length > 0 && same_span(c.tree, loops[k].label, lbl) {
-                            target = k
-                            break
-                        }
-                        k -= 1
-                    }
-                    if target < 0 {
-                        fail(c, lbl_id, "unknown loop label")
-                        target = 0
-                    }
-                }
-                if c.in_defer && (target as u64) < c.defer_loop_base {
-                    fail(c, id, "cannot break or continue out of defer")
-                }
-                node_info(c, id).binding = target as u32
-            }
-            falls = false
-        }
-        AstData.Var(v) => {
-            var name = node_span(c.tree, id, v.name_length)
-            if find_local(c, name, c.scope_depth) >= 0 {
-                fail(c, id, "duplicate local variable")
-                return true
-            }
-            var vt = empty_type()
-            if v.type_node != NODE_NONE {
-                vt = resolve_type(c, v.type_node)
-                if c.has_error { return true }
-                if v.initializer != NODE_NONE {
-                    check_value(c, v.initializer, vt)
-                }
-            } else {
-                vt = check_expr(c, v.initializer, empty_type())
-                if !c.has_error && vt.kind == TypeKind.Null {
-                    fail(c, v.initializer, "cannot infer type from null")
-                }
-            }
-            if c.has_error { return true }
-            var sn = node_info(c, id)
-            if span_bytes(c.tree, name) == "_" {
-                sn.binding = ~0 as u32
-                sn.type_info = vt
-            } else {
-                var slot = c.slot_count
-                c.slot_count += 1
-                var lv = LocalVar {
-                    name: name,
-                    slot: slot,
-                    type_info: vt,
-                    is_const: false,
-                    const_idx: 0,
-                    depth: c.scope_depth,
-                }
-                c.locals.push(&lv)
-                sn.binding = slot
-                sn.type_info = vt
-            }
-            falls = true
-        }
-        AstData.Const(idx) => {
-            check_const_decl(c, idx)
-            if c.has_error { return true }
-            var decls = c.tree.consts.as_slice()
-            var consts = c.sema.constants.data
-            var lv = LocalVar {
-                name: decls[idx].name,
-                slot: idx,
-                type_info: consts[idx].type_info,
-                is_const: true,
-                const_idx: idx,
-                depth: c.scope_depth,
-            }
-            c.locals.push(&lv)
-            falls = true
-        }
-        AstData.If(ifn) => {
-            check_value(c, ifn.condition, simple_type(TypeKind.Bool))
-            var then_falls = check_block(c, ifn.then_branch)
-            if ifn.else_branch == NODE_NONE {
-                falls = true
-            } else {
-                var else_falls = check_statement(c, ifn.else_branch)
-                falls = then_falls || else_falls
-            }
-        }
-        AstData.MatchType(mr) => {
-            var children = c.tree.children.as_slice()
-            var st = resolve_type(c, children[mr.first])
-            var matched_arm: u32 = ~0 as u32
-            var matched_body: u32 = NODE_NONE
-            for var i: u32 = 1; i < mr.count && !c.has_error; i += 1 {
-                var arm_id = children[mr.first + i]
-                var ar = NodeRange { first: 0, count: 0 }
-                match nodes[arm_id].data {
-                    AstData.MatchArm(r) => ar = r
-                    else => {}
-                }
-                if ar.count == 1 {
-                    if i + 1 < mr.count {
-                        fail(c, arm_id, "else arm must be the last arm in match")
-                    }
-                    if matched_arm == (~0 as u32) {
-                        matched_arm = i
-                        matched_body = children[ar.first + ar.count - 1]
-                    }
-                } else {
-                    var arm_matches = false
-                    for var p: u32 = 0; p < ar.count - 1 && !c.has_error; p += 1 {
-                        var pat_id = children[ar.first + p]
-                        var pt = resolve_type(c, pat_id)
-                        if !c.has_error && same_type(c, st, pt) {
-                            arm_matches = true
-                        }
-                    }
-                    if arm_matches && matched_arm == (~0 as u32) {
-                        matched_arm = i
-                        matched_body = children[ar.first + ar.count - 1]
-                    }
-                }
-            }
-            if !c.has_error {
-                if matched_arm == (~0 as u32) {
-                    fail(c, id, "match type did not match any arm")
-                } else {
-                    node_info(c, id).binding = matched_arm
-                    falls = check_statement(c, matched_body)
-                }
-            }
-        }
-        AstData.Match(mr) => {
-            var children = c.tree.children.as_slice()
-            var st = check_expr(c, children[mr.first], empty_type())
-            var has_else = false
-            var arm_falls = false
-            var pattern_count: u32 = 0
-            var seen_vals: Vec[u64]
-            seen_vals.init(c.arena, 16)
-            for var i: u32 = 1; i < mr.count && !c.has_error; i += 1 {
-                var arm_id = children[mr.first + i]
-                var ar = NodeRange { first: 0, count: 0 }
-                match nodes[arm_id].data {
-                    AstData.MatchArm(r) => ar = r
-                    else => {}
-                }
-                var saved_locals = c.locals.len
-                var entered_scope = false
-                if ar.count == 1 {
-                    if i + 1 < mr.count {
-                        fail(c, arm_id, "else arm must be the last arm in match")
-                    }
-                    has_else = true
-                } else if st.kind == TypeKind.TaggedUnion {
-                    var su = &c.sema.unions.data[st.record]
-                    var edecl = c.tree.enums.data[su.declaration]
-                    c.scope_depth += 1
-                    entered_scope = true
-                    for var p: u32 = 0; p < ar.count - 1 && !c.has_error; p += 1 {
-                        var pat_id = children[ar.first + p]
-                        var mem_id = pat_id
-                        var is_call_pat = false
-                        var pcr = NodeRange { first: 0, count: 0 }
-                        match nodes[pat_id].data {
-                            AstData.Call(r) => {
-                                is_call_pat = true
-                                pcr = r
-                                mem_id = children[r.first]
-                            }
-                            else => {}
-                        }
-                        var mlen: u32 = 0
-                        var mem_ok = false
-                        match nodes[mem_id].data {
-                            AstData.Member(m) => {
-                                mem_ok = true
-                                mlen = m.name_length
-                            }
-                            else => {}
-                        }
-                        if !mem_ok {
-                            fail(c, pat_id, "expected enum variant pattern")
-                            break
-                        }
-                        var ei = find_enum_for_member(c, mem_id)
-                        if ei != su.declaration {
-                            fail(c, pat_id, "match pattern enum mismatch")
-                            break
-                        }
-                        var mname = node_span(c.tree, mem_id, mlen)
-                        var v_idx = ~0 as u32
-                        for var ci: u32 = 0; ci < edecl.cases.count; ci += 1 {
-                            var cid = children[edecl.cases.first + ci]
-                            if same_span(c.tree, mname, node_ident_span(c.tree, cid)) {
-                                v_idx = ci
-                                break
-                            }
-                        }
-                        if v_idx == (~0 as u32) {
-                            fail(c, pat_id, "unknown enum variant")
-                            break
-                        }
-                        var uv = &su.variants.data[v_idx]
-                        if !is_call_pat {
-                            if uv.fields.len > 0 {
-                                fail(c, pat_id, "enum variant pattern requires payload bindings")
-                                break
-                            }
-                        } else {
-                            if uv.fields.len == 0 {
-                                fail(c, pat_id, "unit enum variant does not take pattern arguments")
-                                break
-                            }
-                            if (pcr.count - 1) != (uv.fields.len as u32) {
-                                fail(c, pat_id, "wrong number of pattern bindings")
-                                break
-                            }
-                            if ar.count > 2 {
-                                fail(c, pat_id, "cannot bind variables in multi-pattern match arm")
-                                break
-                            }
-                            for var bi: u32 = 0; bi < pcr.count - 1 && !c.has_error; bi += 1 {
-                                var arg_id = children[pcr.first + 1 + bi]
-                                var blen: u32 = 0
-                                var is_id = false
-                                match nodes[arg_id].data {
-                                    AstData.Identifier(l) => {
-                                        is_id = true
-                                        blen = l
-                                    }
-                                    else => {}
-                                }
-                                if !is_id {
-                                    fail(c, arg_id, "expected identifier or '_' in pattern")
-                                    break
-                                }
-                                var bname = node_span(c.tree, arg_id, blen)
-                                var bbytes = span_bytes(c.tree, bname)
-                                if bbytes == "_" {
-                                    node_info(c, arg_id).binding = ~0 as u32
-                                } else {
-                                    if find_local(c, bname, c.scope_depth) >= 0 {
-                                        fail(c, arg_id, "duplicate binding name in match arm")
-                                        break
-                                    }
-                                    var slot = c.slot_count
-                                    c.slot_count += 1
-                                    var ft = uv.fields.data[bi].type_info
-                                    var bsn = node_info(c, arg_id)
-                                    bsn.binding = slot
-                                    bsn.type_info = ft
-                                    var lv = LocalVar {
-                                        name: bname,
-                                        slot: slot,
-                                        type_info: ft,
-                                        is_const: false,
-                                        const_idx: 0,
-                                        depth: c.scope_depth,
-                                    }
-                                    c.locals.push(&lv)
-                                }
-                            }
-                        }
-                        if !c.has_error {
-                            var svals = seen_vals.as_slice()
-                            for var prev: i64 = 0; prev < len(svals); prev += 1 {
-                                if svals[prev] == (v_idx as u64) {
-                                    fail(c, pat_id, "duplicate match pattern")
-                                    break
-                                }
-                            }
-                            if !c.has_error {
-                                seen_vals.push_value(v_idx as u64)
-                                var mv_idx = c.sema.match_values.len as u32
-                                c.sema.match_values.push_value(v_idx as u64)
-                                var psn = node_info(c, pat_id)
-                                psn.binding = mv_idx
-                                psn.type_info = st
-                            }
-                        }
-                        pattern_count += 1
-                    }
-                } else {
-                    for var p: u32 = 0; p < ar.count - 1 && !c.has_error; p += 1 {
-                        var pat_id = children[ar.first + p]
-                        var pbits: u64 = 0
-                        var pstr: u32 = 0
-                        var pt = eval_const_expr(c, pat_id, st, &pbits, &pstr)
-                        if !c.has_error {
-                            if !same_type(c, pt, st) && !(!is_enum(pt) && !is_enum(st) && can_widen_num(pt.kind, st.kind)) {
-                                fail(c, pat_id, "match pattern type mismatch")
-                            } else {
-                                var svals = seen_vals.as_slice()
-                                for var prev: i64 = 0; prev < len(svals); prev += 1 {
-                                    if svals[prev] == pbits {
-                                        fail(c, pat_id, "duplicate match pattern")
-                                        break
-                                    }
-                                }
-                                if !c.has_error {
-                                    seen_vals.push_value(pbits)
-                                    var mv_idx = c.sema.match_values.len as u32
-                                    c.sema.match_values.push_value(pbits)
-                                    var sn = node_info(c, pat_id)
-                                    sn.binding = mv_idx
-                                    sn.type_info = st
-                                }
-                            }
-                        }
-                        pattern_count += 1
-                    }
-                }
-                var body = children[ar.first + ar.count - 1]
-                if !c.has_error && check_statement(c, body) {
-                    arm_falls = true
-                }
-                if entered_scope {
-                    c.scope_depth -= 1
-                    c.locals.len = saved_locals
-                }
-            }
-            if !c.has_error && !has_else {
-                if st.kind == TypeKind.TaggedUnion {
-                    var su = &c.sema.unions.data[st.record]
-                    if pattern_count >= (su.variants.len as u32) {
-                        has_else = true
-                    } else {
-                        fail(c, id, "match does not cover all enum cases")
-                    }
-                } else if is_enum(st) {
-                    var enums = c.tree.enums.as_slice()
-                    if pattern_count >= enums[st.record - 1].cases.count {
-                        has_else = true
-                    } else {
-                        fail(c, id, "match does not cover all enum cases")
-                    }
-                } else if st.kind == TypeKind.Bool {
-                    if pattern_count >= 2 {
-                        has_else = true
-                    } else {
-                        fail(c, id, "bool match requires an else arm")
-                    }
-                } else if is_integer(st.kind) {
-                    fail(c, id, "integer match requires an else arm")
-                }
-            }
-            falls = !has_else || arm_falls
-        }
-        AstData.For(h) => {
-            var saved_locals = c.locals.len
-            c.scope_depth += 1
-            if h.initializer != NODE_NONE {
-                check_statement(c, h.initializer)
-            }
-            if h.condition != NODE_NONE {
-                check_value(c, h.condition, simple_type(TypeKind.Bool))
-            }
-            if h.step != NODE_NONE {
-                check_expr(c, h.step, empty_type())
-            }
-            if h.label.length > 0 && !c.has_error {
-                var loops = c.loops.as_slice()
-                for lp in loops {
-                    if lp.label.length > 0 && same_span(c.tree, lp.label, h.label) {
-                        fail_at(c, h.label.offset, "duplicate loop label")
-                        break
-                    }
-                }
-            }
-            var le = LoopEntry { label: h.label, has_break: false }
-            c.loops.push(&le)
-            check_block(c, h.body)
-            var popped: LoopEntry
-            c.loops.pop(&popped)
-            c.scope_depth -= 1
-            c.locals.len = saved_locals
-            falls = h.condition != NODE_NONE || popped.has_break
-        }
-        AstData.ForIn(h) => {
-            var saved_locals = c.locals.len
-            c.scope_depth += 1
-            var item_t = empty_type()
-            if h.range_end != NODE_NONE {
-                var start_t = empty_type()
-                if is_literal_expr(c.tree, h.iterable) && !is_literal_expr(c.tree, h.range_end) {
-                    var end_t = check_expr(c, h.range_end, empty_type())
-                    if !c.has_error && !is_integer(end_t.kind) {
-                        fail(c, h.range_end, "range bounds must be integers")
-                    }
-                    if !c.has_error {
-                        start_t = check_value(c, h.iterable, end_t)
-                        item_t = end_t
-                    }
-                } else {
-                    start_t = check_expr(c, h.iterable, empty_type())
-                    if !c.has_error && !is_integer(start_t.kind) {
-                        fail(c, h.iterable, "range bounds must be integers")
-                    }
-                    if !c.has_error {
-                        check_value(c, h.range_end, start_t)
-                    }
-                    item_t = start_t
-                }
-            } else {
-                var iter_t = check_expr(c, h.iterable, empty_type())
-                if !c.has_error {
-                    if iter_t.kind != TypeKind.Slice && iter_t.kind != TypeKind.Array {
-                        fail(c, h.iterable, "for-in requires an array, slice, or range")
-                    } else {
-                        item_t = c.sema.elements.data[iter_t.element_type]
-                    }
-                }
-            }
-            if !c.has_error {
-                if h.index_name.length > 0 {
-                    var idx_slot = c.slot_count
-                    c.slot_count += 1
-                    if span_bytes(c.tree, h.index_name) != "_" {
-                        var ilv = LocalVar {
-                            name: h.index_name,
-                            slot: idx_slot,
-                            type_info: simple_type(TypeKind.I64),
-                            is_const: false,
-                            const_idx: 0,
-                            depth: c.scope_depth,
-                        }
-                        c.locals.push(&ilv)
-                    }
-                }
-                var item_slot = c.slot_count
-                c.slot_count += 1
-                if span_bytes(c.tree, h.item_name) != "_" {
-                    var lv = LocalVar {
-                        name: h.item_name,
-                        slot: item_slot,
-                        type_info: item_t,
-                        is_const: false,
-                        const_idx: 0,
-                        depth: c.scope_depth,
-                    }
-                    c.locals.push(&lv)
-                }
-                node_info(c, id).binding = item_slot
-                node_info(c, id).type_info = item_t
-            }
-            if h.label.length > 0 && !c.has_error {
-                var loops = c.loops.as_slice()
-                for lp in loops {
-                    if lp.label.length > 0 && same_span(c.tree, lp.label, h.label) {
-                        fail_at(c, h.label.offset, "duplicate loop label")
-                        break
-                    }
-                }
-            }
-            var le = LoopEntry { label: h.label, has_break: false }
-            c.loops.push(&le)
-            check_block(c, h.body)
-            var popped: LoopEntry
-            c.loops.pop(&popped)
-            c.scope_depth -= 1
-            c.locals.len = saved_locals
-            falls = true
-        }
-        else => {
-            var et = check_expr(c, id, empty_type())
-            var is_assign = false
-            match node.data {
-                AstData.Binary(bin) => {
-                    if (bin.op as u8) >= (BinaryOp.Assign as u8) && (bin.op as u8) <= (BinaryOp.AssignShiftRight as u8) {
-                        is_assign = true
-                    }
-                }
-                else => {}
-            }
-            if !c.has_error && et.kind == TypeKind.Result && !is_assign {
-                fail_at(c, nodes[id].pos, "unused error union result; handle it with '?' or 'or'")
-            }
-            falls = true
-        }
-    }
-    node_info(c, id).falls_through = falls
-    return falls
-}
-
-pub fun check_block(c: *Checker, id: u32): bool {
-    var nodes = c.tree.nodes.as_slice()
-    var br = NodeRange { first: 0, count: 0 }
-    match nodes[id].data {
-        AstData.Block(r) => br = r
-        else => {}
-    }
-    var children = c.tree.children.as_slice()
-    var saved_locals = c.locals.len
-    c.scope_depth += 1
-    var falls = true
-    for var i: u32 = 0; i < br.count && !c.has_error; i += 1 {
-        falls = check_statement(c, children[br.first + i])
-    }
-    c.scope_depth -= 1
-    c.locals.len = saved_locals
-    node_info(c, id).falls_through = falls
-    return falls
-}

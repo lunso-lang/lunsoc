@@ -26,7 +26,8 @@ Compilation pipeline: `lexer` -> `parser` -> `modules` -> `sema` -> `ir` -> `qbe
 - `src/frontend/sema/types.lunso` — Type resolution and layout, enum member lookup, generic monomorphization, and function signature registration.
 - `src/frontend/sema/traits.lunso` — Trait resolution, supertrait inheritance, diamond conflict detection, generic bounds, `Eq`/`Hash`, and struct/enum trait checking.
 - `src/frontend/sema/const_eval.lunso` — Compile-time `const` expression evaluation and declaration checking (`eval_const_expr`, `check_const_decl`).
-- `src/frontend/sema/expr_stmt.lunso` — Expression, call, generic-inference, statement, match, and control-flow checking.
+- `src/frontend/sema/expr.lunso` — Expression, call, generic-inference, and lvalue checking (`check_expr`, `check_value`, `infer_function_type_args`).
+- `src/frontend/sema/stmt.lunso` — Statement, block, `match` exhaustiveness, `defer`, and control-flow checking (`check_statement`, `check_block`).
 - `src/frontend/sema/check.lunso` — Public `check` orchestrator. Preserves the semantic-analysis pass order from initialization through function-body checking.
 - `src/backend/ir.lunso` — Public mid-level Lunso IR model (`IrModule`, `IrFunction`, `IrInstruction`, `IrOp`).
 - `src/backend/ir/context.lunso` — Internal lowering state (`Lowering`, `IrLoop`), instruction emission, constant lowering, and IR call/hash helpers.
