@@ -51,5 +51,18 @@ fun main(): i32 {
         if !imap.get(i, &out) || out != i * 10 { return 19 }
     }
 
+    // 4. keys(), values(), is_empty()
+    if smap.is_empty() { return 20 }
+    var ks = smap.keys()
+    var vs = smap.values()
+    if ks.len != 2 || vs.len != 2 { return 21 }
+    var vsum: i64 = 0
+    for idx in 0..vs.len {
+        vsum += vs.data[idx]
+    }
+    if vsum != 30 { return 22 }
+    smap.clear()
+    if !smap.is_empty() { return 23 }
+
     return 0
 }

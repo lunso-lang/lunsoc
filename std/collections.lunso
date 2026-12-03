@@ -782,4 +782,46 @@ pub struct HashMap[K: Eq + Hash, V] {
         self.len = 0
         self.used = 0
     }
+
+    pub fun is_empty(self: *const Self): bool {
+        return self == null || self.len == 0
+    }
+
+    pub fun keys(self: *const Self): Vec[K] {
+        var out: Vec[K]
+        if self == null || self.len == 0 {
+            return out
+        }
+        if self.arena != null {
+            _ = out.init(self.arena, self.len)
+        } else {
+            _ = out.reserve(self.len)
+        }
+        for i in 0..self.cap {
+            if self.states[i] == SLOT_USED {
+                var k = self.keys[i]
+                _ = out.push(&k)
+            }
+        }
+        return out
+    }
+
+    pub fun values(self: *const Self): Vec[V] {
+        var out: Vec[V]
+        if self == null || self.len == 0 {
+            return out
+        }
+        if self.arena != null {
+            _ = out.init(self.arena, self.len)
+        } else {
+            _ = out.reserve(self.len)
+        }
+        for i in 0..self.cap {
+            if self.states[i] == SLOT_USED {
+                var v = self.values[i]
+                _ = out.push(&v)
+            }
+        }
+        return out
+    }
 }

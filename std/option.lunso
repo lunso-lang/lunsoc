@@ -1,0 +1,37 @@
+import std.os
+
+pub enum Option[T] {
+    Some(T),
+    None,
+
+    pub fun is_some(self: *const Self): bool {
+        match *self {
+            Option.Some(_) => return true
+            Option.None => return false
+        }
+    }
+
+    pub fun is_none(self: *const Self): bool {
+        return !self.is_some()
+    }
+
+    pub fun unwrap(self: *const Self): T {
+        match *self {
+            Option.Some(val) => return val
+            Option.None => os.exit(1)
+        }
+        var dummy: T
+        return dummy
+    }
+
+    pub fun unwrap_or(self: *const Self, default_val: T): T {
+        match *self {
+            Option.Some(val) => return val
+            Option.None => return default_val
+        }
+    }
+}
+
+pub fun some[T](value: T): Option[T] {
+    return Option.Some(value)
+}
