@@ -253,4 +253,11 @@ lunso_sys_dup2:
     ret
 .size lunso_sys_dup2, .-lunso_sys_dup2
 
+.weak __lunso_display_fn
+.type __lunso_display_fn, @function
+__lunso_display_fn:
+    xor %eax, %eax
+    ret
+.size __lunso_display_fn, .-__lunso_display_fn
+
 .section .note.GNU-stack,"",@progbits

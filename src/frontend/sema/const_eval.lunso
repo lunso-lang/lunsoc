@@ -1,0 +1,372 @@
+import std.collections.Vec
+import frontend.ast.*
+import frontend.sema.*
+import frontend.sema.context.*
+import frontend.sema.types.*
+
+pub fun eval_const_expr(c: *Checker, id: u32, expected: SemaType, out_bits: *u64, out_str: *u32): SemaType {
+    var nodes = c.tree.nodes.as_slice()
+    var node = nodes[id]
+    *out_str = NODE_NONE
+    match node.data {
+        AstData.Null => {
+            if expected.kind == TypeKind.Pointer {
+                *out_bits = 0
+                return expected
+            }
+            return fail(c, id, "null requires a pointer type")
+        }
+        AstData.Integer(nlen) => {
+            var text = span_bytes(c.tree, node_span(c.tree, id, nlen))
+            var bits: u64 = 0
+            if !parse_int_literal(text, &bits) {
+                if text[0] == '\'' {
+                    return fail(c, id, "invalid character literal")
+                }
+                return fail(c, id, "invalid integer literal")
+            }
+            var kind = TypeKind.I32
+            if is_integer(expected.kind) {
+                kind = expected.kind
+            } else if bits > 2147483647 {
+                kind = TypeKind.I64
+            }
+            if !int_fits_type(bits, false, kind) {
+                return fail(c, id, "integer literal out of range")
+            }
+            *out_bits = bits
+            return simple_type(kind)
+        }
+        AstData.Float(nlen) => {
+            var k = TypeKind.F64
+            if expected.kind == TypeKind.F32 {
+                k = TypeKind.F32
+            }
+            var text = span_bytes(c.tree, node_span(c.tree, id, nlen))
+            var val: f64 = 0.0
+            var i: i64 = 0
+            for i < len(text) && text[i] >= '0' && text[i] <= '9' {
+                val = val * 10.0 + ((text[i] - '0') as f64)
+                i += 1
+            }
+            if i < len(text) && text[i] == '.' {
+                i += 1
+                var frac: f64 = 0.1
+                for i < len(text) && text[i] >= '0' && text[i] <= '9' {
+                    val = val + ((text[i] - '0') as f64) * frac
+                    frac = frac * 0.1
+                    i += 1
+                }
+            }
+            if k == TypeKind.F32 {
+                var f = val as f32
+                var ptr = ((&f) as u64) as *const u32
+                *out_bits = (*ptr) as u64
+            } else {
+                var ptr = ((&val) as u64) as *const u64
+                *out_bits = *ptr
+            }
+            return simple_type(k)
+        }
+        AstData.Unary(un) => {
+            var uop = un.op
+            var inner_id = un.operand
+            if uop == UnaryOp.Positive || uop == UnaryOp.BitNot || uop == UnaryOp.LogicalNot {
+                var b: u64 = 0
+                var s: u32 = 0
+                var t = eval_const_expr(c, inner_id, expected, &b, &s)
+                if uop == UnaryOp.BitNot {
+                    *out_bits = ~b
+                } else if uop == UnaryOp.LogicalNot {
+                    if b == 0 { *out_bits = 1 } else { *out_bits = 0 }
+                    return simple_type(TypeKind.Bool)
+                } else {
+                    *out_bits = b
+                }
+                return t
+            }
+            if uop == UnaryOp.Negate {
+                var int_len: u32 = 0
+                var is_int = false
+                match nodes[inner_id].data {
+                    AstData.Integer(l) => {
+                        is_int = true
+                        int_len = l
+                    }
+                    else => {}
+                }
+                if is_int {
+                    var text = span_bytes(c.tree, node_span(c.tree, inner_id, int_len))
+                    var bits: u64 = 0
+                    if !parse_int_literal(text, &bits) {
+                        return fail(c, inner_id, "invalid integer literal")
+                    }
+                    var kind = TypeKind.I32
+                    if is_integer(expected.kind) {
+                        kind = expected.kind
+                    } else if bits > 2147483648 {
+                        kind = TypeKind.I64
+                    }
+                    if !int_fits_type(bits, true, kind) {
+                        return fail(c, inner_id, "integer literal out of range")
+                    }
+                    *out_bits = (0 as u64) - bits
+                    return simple_type(kind)
+                }
+                var b: u64 = 0
+                var s: u32 = 0
+                var t = eval_const_expr(c, inner_id, expected, &b, &s)
+                if t.kind == TypeKind.F64 {
+                    *out_bits = b ^ ((1 as u64) << 63)
+                } else if t.kind == TypeKind.F32 {
+                    *out_bits = b ^ ((1 as u64) << 31)
+                } else {
+                    *out_bits = (0 as u64) - b
+                }
+                return t
+            }
+            return fail(c, id, "constant expression required")
+        }
+        AstData.Identifier(nlen) => {
+            var name = node_span(c.tree, id, nlen)
+            var text = span_bytes(c.tree, name)
+            if text == "true" {
+                *out_bits = 1
+                return simple_type(TypeKind.Bool)
+            }
+            if text == "false" {
+                *out_bits = 0
+                return simple_type(TypeKind.Bool)
+            }
+            var ci = find_const_idx(c, name)
+            if ci == (~0 as u32) {
+                var li = find_local(c, name, 0)
+                if li >= 0 {
+                    var locals = c.locals.as_slice()
+                    if locals[li].is_const {
+                        ci = locals[li].const_idx
+                    }
+                }
+            }
+            if ci != (~0 as u32) {
+                check_const_decl(c, ci)
+                if c.has_error { return empty_type() }
+                var consts = c.sema.constants.data
+                *out_bits = consts[ci].bits
+                *out_str = consts[ci].str_node
+                return consts[ci].type_info
+            }
+            return fail(c, id, "constant expression required")
+        }
+        AstData.String(nlen) => {
+            *out_str = id
+            var arr = simple_type(TypeKind.Array)
+            arr.element = TypeKind.U8
+            arr.element_size = 1
+            var elem = simple_type(TypeKind.U8)
+            arr.element_type = add_element(c, elem)
+            arr.length = decoded_string_len(span_bytes(c.tree, node_span(c.tree, id, nlen)))
+            set_node_type(c, id, arr)
+            return arr
+        }
+        AstData.Member(m) => {
+            var base_id = m.base
+            var mlen = m.name_length
+            var q: AstQualified
+            if find_qualified(c.tree, id, &q) {
+                if q.kind == AstBindingKind.Const && !q.inaccessible {
+                    check_const_decl(c, q.index)
+                    if c.has_error { return empty_type() }
+                    var consts = c.sema.constants.data
+                    *out_bits = consts[q.index].bits
+                    *out_str = consts[q.index].str_node
+                    return consts[q.index].type_info
+                }
+                if q.kind == AstBindingKind.Enum && !q.inaccessible {
+                    var ei = q.index
+                    var mname = node_span(c.tree, id, mlen)
+                    var enums = c.tree.enums.as_slice()
+                    var edecl = enums[ei]
+                    var children = c.tree.children.as_slice()
+                    var sn = c.sema.nodes.data
+                    var evals = c.sema.enum_values.as_slice()
+                    for var i: u32 = 0; i < edecl.cases.count; i += 1 {
+                        var cid = children[edecl.cases.first + i]
+                        if same_span(c.tree, mname, node_ident_span(c.tree, cid)) {
+                            if edecl.has_payload {
+                                return fail(c, id, "tagged union is not a constant expression")
+                            }
+                            *out_bits = evals[sn[cid].binding]
+                            var et = resolve_enum_backing(c, edecl)
+                            et.record = ei + 1
+                            return et
+                        }
+                    }
+                }
+            }
+            match nodes[base_id].data {
+                AstData.Identifier(blen) => {
+                    var ename = node_span(c.tree, base_id, blen)
+                    var ei = find_enum_idx(c, ename)
+                    if ei != (~0 as u32) {
+                        var mname = node_span(c.tree, id, mlen)
+                        var enums = c.tree.enums.as_slice()
+                        var edecl = enums[ei]
+                        var children = c.tree.children.as_slice()
+                        var sn = c.sema.nodes.data
+                        var evals = c.sema.enum_values.as_slice()
+                        for var i: u32 = 0; i < edecl.cases.count; i += 1 {
+                            var cid = children[edecl.cases.first + i]
+                            if same_span(c.tree, mname, node_ident_span(c.tree, cid)) {
+                                if edecl.has_payload {
+                                    return fail(c, id, "tagged union is not a constant expression")
+                                }
+                                *out_bits = evals[sn[cid].binding]
+                                var et = resolve_enum_backing(c, edecl)
+                                et.record = ei + 1
+                                return et
+                            }
+                        }
+                    }
+                }
+                else => {}
+            }
+            return fail(c, id, "constant expression required")
+        }
+        AstData.Cast(ca) => {
+            var dst = resolve_type(c, ca.target_type)
+            if c.has_error { return empty_type() }
+            var b: u64 = 0
+            var s: u32 = 0
+            var src_t = eval_const_expr(c, ca.expr, dst, &b, &s)
+            if dst.kind == TypeKind.F64 && is_integer(src_t.kind) {
+                var d: f64 = 0.0
+                if is_signed(src_t.kind) { d = (b as i64) as f64 } else { d = b as f64 }
+                var ptr = ((&d) as u64) as *const u64
+                b = *ptr
+            } else if dst.kind == TypeKind.F32 && is_integer(src_t.kind) {
+                var f: f32 = 0.0
+                if is_signed(src_t.kind) { f = (b as i64) as f32 } else { f = b as f32 }
+                var ptr = ((&f) as u64) as *const u32
+                b = (*ptr) as u64
+            } else if is_integer(dst.kind) && src_t.kind == TypeKind.F64 {
+                var ptr = ((&b) as u64) as *const f64
+                var d = *ptr
+                if is_signed(dst.kind) { b = (d as i64) as u64 } else { b = d as u64 }
+            } else if is_integer(dst.kind) && src_t.kind == TypeKind.F32 {
+                var b32 = b as u32
+                var ptr = ((&b32) as u64) as *const f32
+                var f = *ptr
+                if is_signed(dst.kind) { b = (f as i64) as u64 } else { b = f as u64 }
+            } else if dst.kind == TypeKind.F32 && src_t.kind == TypeKind.F64 {
+                var ptr = ((&b) as u64) as *const f64
+                var f = (*ptr) as f32
+                var fptr = ((&f) as u64) as *const u32
+                b = (*fptr) as u64
+            } else if dst.kind == TypeKind.F64 && src_t.kind == TypeKind.F32 {
+                var b32 = b as u32
+                var ptr = ((&b32) as u64) as *const f32
+                var d = (*ptr) as f64
+                var dptr = ((&d) as u64) as *const u64
+                b = *dptr
+            } else if dst.kind == TypeKind.Bool {
+                if src_t.kind == TypeKind.F64 {
+                    var ptr = ((&b) as u64) as *const f64
+                    if *ptr != 0.0 { b = 1 } else { b = 0 }
+                } else if src_t.kind == TypeKind.F32 {
+                    var b32 = b as u32
+                    var ptr = ((&b32) as u64) as *const f32
+                    if *ptr != 0.0 { b = 1 } else { b = 0 }
+                } else {
+                    if b != 0 { b = 1 } else { b = 0 }
+                }
+            }
+            *out_bits = b
+            return dst
+        }
+        AstData.Binary(bin) => {
+            var bop = bin.op
+            var lhs_id = bin.left
+            var rhs_id = bin.right
+            if (bop as u8) >= (BinaryOp.Add as u8) && (bop as u8) <= (BinaryOp.ShiftRight as u8) {
+                var lb: u64 = 0
+                var rb: u64 = 0
+                var ls: u32 = 0
+                var rs: u32 = 0
+                var lt = eval_const_expr(c, lhs_id, expected, &lb, &ls)
+                var rt = eval_const_expr(c, rhs_id, lt, &rb, &rs)
+                if c.has_error { return empty_type() }
+                if !is_integer(lt.kind) || !is_integer(rt.kind) {
+                    return fail(c, id, "constant binary expression requires integers")
+                }
+                if bop == BinaryOp.Add { *out_bits = lb + rb; return lt }
+                if bop == BinaryOp.Subtract { *out_bits = lb - rb; return lt }
+                if bop == BinaryOp.Multiply { *out_bits = lb * rb; return lt }
+                if bop == BinaryOp.Divide {
+                    if rb == 0 { return fail(c, id, "division by zero in constant") }
+                    *out_bits = lb / rb
+                    return lt
+                }
+                if bop == BinaryOp.Remainder {
+                    if rb == 0 { return fail(c, id, "division by zero in constant") }
+                    *out_bits = lb % rb
+                    return lt
+                }
+                if bop == BinaryOp.BitAnd { *out_bits = lb & rb; return lt }
+                if bop == BinaryOp.BitOr { *out_bits = lb | rb; return lt }
+                if bop == BinaryOp.BitXor { *out_bits = lb ^ rb; return lt }
+                if bop == BinaryOp.ShiftLeft { *out_bits = lb << rb; return lt }
+                if bop == BinaryOp.ShiftRight { *out_bits = lb >> rb; return lt }
+            }
+            return fail(c, id, "constant expression required")
+        }
+        else => return fail(c, id, "constant expression required")
+    }
+}
+
+pub fun check_const_decl(c: *Checker, idx: u32) {
+    var consts = c.sema.constants.data
+    if consts[idx].state == 2 {
+        return
+    }
+    if consts[idx].state == 1 {
+        var decls = c.tree.consts.as_slice()
+        fail_at(c, decls[idx].name.offset, "cyclic constant definition")
+        return
+    }
+    consts[idx].state = 1
+    var decls = c.tree.consts.as_slice()
+    var decl = decls[idx]
+    var saved = enter_type_scope(c, decl.module, NodeRange { first: 0, count: 0 }, c.type_arguments, 0)
+    var expected = empty_type()
+    if decl.type_node != NODE_NONE {
+        expected = resolve_type(c, decl.type_node)
+        if c.has_error { leave_type_scope(c, saved); return }
+    }
+    var bits: u64 = 0
+    var str_node: u32 = 0
+    var val_type = eval_const_expr(c, decl.value, expected, &bits, &str_node)
+    leave_type_scope(c, saved)
+    if c.has_error { return }
+    if decl.type_node != NODE_NONE && !same_type(c, val_type, expected) {
+        if expected.kind == TypeKind.Slice && val_type.kind == TypeKind.Array {
+            var elems = c.sema.elements.as_slice()
+            if same_type(c, elems[val_type.element_type], elems[expected.element_type]) {
+                val_type = expected
+            } else {
+                fail_at(c, decl.name.offset, "constant type mismatch")
+                return
+            }
+        } else if is_numeric(val_type.kind) && can_widen_num(val_type.kind, expected.kind) {
+            val_type = expected
+        } else {
+            fail_at(c, decl.name.offset, "constant type mismatch")
+            return
+        }
+    }
+    consts = c.sema.constants.data
+    consts[idx].type_info = val_type
+    consts[idx].bits = bits
+    consts[idx].str_node = str_node
+    consts[idx].state = 2
+}

@@ -1,0 +1,14 @@
+// expect-stderr: type does not implement Ord
+
+struct Plain {
+    x: i32
+}
+
+fun main(): i32 {
+    var a = Plain { x: 1 }
+    var b = Plain { x: 2 }
+    if a < b {
+        return 1
+    }
+    return 0
+}

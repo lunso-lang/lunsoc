@@ -3,8 +3,10 @@ import std.collections.Vec
 import frontend.ast.*
 import frontend.sema.*
 import frontend.sema.context.*
-import frontend.sema.core.*
-import frontend.sema.expr_stmt.*
+import frontend.sema.types.*
+import frontend.sema.traits.*
+import frontend.sema.const_eval.*
+import frontend.sema.stmt.*
 
 pub fun check(arena: *mem.Arena, tree: *Ast, out: *Sema, err: *SemaError): bool {
     if out.nodes.init(arena, tree.nodes.len + 1) < 0 { return false }
@@ -53,6 +55,11 @@ pub fun check(arena: *mem.Arena, tree: *Ast, out: *Sema, err: *SemaError): bool 
     c.owner_enum = ~0 as u32
     c.type_parameters = NodeRange { first: 0, count: 0 }
     c.instantiation_depth = 0
+    c.check_const_decl_fn = check_const_decl
+    c.check_generic_bounds_fn = check_generic_bounds
+    c.check_struct_traits_fn = check_struct_traits
+    c.check_union_traits_fn = check_union_traits
+    c.check_block_fn = check_block
     c.locals.init(arena, 64)
     c.loops.init(arena, 8)
 
@@ -66,6 +73,8 @@ pub fun check(arena: *mem.Arena, tree: *Ast, out: *Sema, err: *SemaError): bool 
             state: 0,
             auto_eq: false,
             auto_hash: false,
+            auto_ord: false,
+            display_fn: ~0 as u32,
             fields: Vec[SemaNode] { arena: arena },
             arguments: Vec[SemaType] { arena: arena },
         }
@@ -80,6 +89,8 @@ pub fun check(arena: *mem.Arena, tree: *Ast, out: *Sema, err: *SemaError): bool 
             state: 0,
             auto_eq: false,
             auto_hash: false,
+            auto_ord: false,
+            display_fn: ~0 as u32,
             variants: Vec[SemaUnionVariant] { arena: arena },
             arguments: Vec[SemaType] { arena: arena },
         }

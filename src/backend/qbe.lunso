@@ -1193,6 +1193,25 @@ fun write_function(arena: *mem.Arena, out: *Vec[u8], mod: *ir.IrModule, index: u
     return true
 }
 
+fun write_display_table(out: *Vec[u8], mod: *ir.IrModule) {
+    var dfns = mod.display_fns.as_slice()
+    if len(dfns) > 0 {
+        push_str(out, "data $.lunso.display_table = align 8 { l 0")
+        for fn_idx in dfns {
+            push_str(out, ", l ")
+            write_symbol(out, mod, fn_idx)
+        }
+        push_str(out, " }\n")
+        push_str(out, "export function l $__lunso_display_fn(l %p0) {\n@b0\n")
+        push_str(out, "\t%v0 =l mul %p0, 8\n")
+        push_str(out, "\t%v1 =l add $.lunso.display_table, %v0\n")
+        push_str(out, "\t%v2 =l loadl %v1\n")
+        push_str(out, "\tret %v2\n}\n")
+    } else {
+        push_str(out, "export function l $__lunso_display_fn(l %p0) {\n@b0\n\tret 0\n}\n")
+    }
+}
+
 pub fun write(arena: *mem.Arena, mod: *ir.IrModule, out: *Vec[u8]): bool {
     if out.init(arena, 4096) < 0 {
         return false
@@ -1200,6 +1219,7 @@ pub fun write(arena: *mem.Arena, mod: *ir.IrModule, out: *Vec[u8]): bool {
     if !write_data(out, mod) {
         return false
     }
+    write_display_table(out, mod)
     var fns = mod.functions.as_slice()
     for i, f in fns {
         if !f.template_only && !f.external {

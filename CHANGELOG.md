@@ -2,6 +2,24 @@
 
 All notable changes to `lunsoc` are documented in this file.
 
+## [0.7.0] - 2026-12-05
+
+### Added
+- **Stateless lambdas**: anonymous functions with arrow (`fun(x: i32): bool => x > 0`) and block (`fun(x: i32): i32 { ... }`) bodies, usable as `fun(T): U` function pointers and with `std.slice`.
+- **Built-in `Ord` trait**: ordered comparisons (`<`, `<=`, `>`, `>=`) and `.cmp(&other)` for byte slices (`[]u8`/`[]const u8`), auto-derived `struct` / `enum` tagged unions, and custom `cmp` overrides; added `std.slice.sort_ord` and `std.slice.is_sorted_ord`.
+- **Built-in `Display` trait**: custom `{}` formatting in `std.fmt` / `io.printfln` via `fmt(self: *const Self, b: *fmt.Builder)` on `struct`, `TaggedUnion`, `enum`, and generic types.
+- **Associated types**: `type Name` / `type Name: Bound` declarations in `trait`, `type Name = Type` definitions in `struct` / `enum`, and `Self.Item` / `T.Item` / `C.Iter.Item` type projections.
+- **`std.option`**: added `Option[T]` (`Some`, `None`, `is_some`, `is_none`, `unwrap`, `unwrap_or`, `some`).
+- **`std.iter` & `for ... in` iterables**: added `Iterator` and `Iterable` traits, `VecIter` / `HashMapEntry` / `HashMapIter` iterators on `Vec`, `Stack`, and `HashMap`, and `for ... in` loop support for any `Iterable` or `Iterator`.
+- **`std.collections`**: added `HashMap.is_empty`, `HashMap.keys`, and `HashMap.values`.
+
+### Changed
+- **Compiler architecture**: split `src/frontend/sema/core.lunso` into `types.lunso`, `traits.lunso`, and `const_eval.lunso`, and split `expr_stmt.lunso` into `expr.lunso` and `stmt.lunso`.
+- Unified `struct` and `enum` trait/method checking in `sema`.
+
+### Fixed
+- Distinguished built-in `Eq`/`Hash` from user-defined traits with the same name.
+
 ## [0.6.4] - 2026-12-03
 
 ### Added

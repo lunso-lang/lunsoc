@@ -240,6 +240,68 @@ pub fun lower_for_in(l: *Lowering, id: u32) {
         return
     }
 
+    if info.method_call != 0 {
+        var iter_fn = lower_node(l, h.body).type_info.record
+        var next_fn = lower_node(l, h.body).binding
+        var opt_t = l.sem.functions.data[next_fn].result
+        var orig_iter_t = lower_node(l, h.iterable).type_info
+        var iter_val = lower_expression(l, h.iterable)
+        if orig_iter_t.kind != TypeKind.Pointer && !uses_storage(orig_iter_t) {
+            var tmp = emit_value(l, IrOp.StorageAlloc, orig_iter_t, 0, 0, 0)
+            emit(l, IrInstruction { op: IrOp.MemoryStore, type_info: orig_iter_t, result: 0, a: tmp, b: iter_val, c: 0 })
+            iter_val = tmp
+        }
+        var iter_addr = iter_val
+        if info.method_call == 1 {
+            var iterator_t = l.sem.functions.data[iter_fn].result
+            iter_addr = emit_call_1(l, iterator_t, iter_fn, iter_val)
+        }
+        var ptr_t = simple_type(TypeKind.U64)
+        var iter_ptr_slot = l.mod.functions.data[l.mod.functions.len as i64 - 1].slot_count
+        l.mod.functions.data[l.mod.functions.len as i64 - 1].slot_count += 1
+        emit_store(l, ptr_t, iter_ptr_slot, iter_addr)
+        if h.index_name.length > 0 {
+            var zero = emit_value(l, IrOp.Immediate, i64_t, 0, 0, 0)
+            emit_store(l, i64_t, item_slot - 1, zero)
+        }
+        var u32_t = simple_type(TypeKind.U32)
+        var su = &l.sem.unions.data[opt_t.record]
+        var payload_f = su.variants.data[0].fields.data[0]
+
+        emit_jump(l, start)
+        emit_label(l, start)
+        var cur_iter_addr = emit_value(l, IrOp.Load, ptr_t, iter_ptr_slot, 0, 0)
+        var opt_val = emit_call_1(l, opt_t, next_fn, cur_iter_addr)
+        var tag = emit_value(l, IrOp.MemoryLoad, u32_t, opt_val, 0, 0)
+        var zero_u32 = emit_value(l, IrOp.Immediate, u32_t, 0, 0, 0)
+        var is_some = emit_value(l, IrOp.Equal, u32_t, tag, zero_u32, 0)
+        emit_branch(l, is_some, body, end)
+
+        emit_label(l, body)
+        var faddr = emit_value(l, IrOp.FieldAddress, simple_type(TypeKind.Pointer), opt_val, payload_f.binding, 0)
+        if uses_storage(item_t) {
+            emit_store(l, item_t, item_slot, faddr)
+        } else {
+            var fval = emit_value(l, IrOp.MemoryLoad, item_t, faddr, 0, 0)
+            emit_store(l, item_t, item_slot, fval)
+        }
+        var le = IrLoop { break_label: end, continue_label: cont, defer_base: l.defers.len }
+        l.loops.push(&le)
+        lower_statement(l, h.body)
+        l.loops.pop(null)
+
+        emit_label(l, cont)
+        if h.index_name.length > 0 {
+            var cidx = emit_value(l, IrOp.Load, i64_t, item_slot - 1, 0, 0)
+            var ione = emit_value(l, IrOp.Immediate, i64_t, 1, 0, 0)
+            var nidx = emit_value(l, IrOp.Add, i64_t, cidx, ione, 0)
+            emit_store(l, i64_t, item_slot - 1, nidx)
+        }
+        emit_jump(l, start)
+        emit_label(l, end)
+        return
+    }
+
     var iter_t = lower_node(l, h.iterable).type_info
     var iter_val = lower_expression(l, h.iterable)
     var base_ptr: u32 = 0
@@ -415,6 +477,7 @@ pub fun lower(arena: *mem.Arena, tree: *Ast, sem: *Sema, out: *IrModule): bool {
     if out.parameters.init(arena, 32) < 0 { return false }
     if out.instructions.init(arena, 256) < 0 { return false }
     if out.arguments.init(arena, 64) < 0 { return false }
+    if out.display_fns.init(arena, 8) < 0 { return false }
 
     var structs = tree.structs.as_slice()
     var recs = sem.records.as_slice()
@@ -440,7 +503,7 @@ pub fun lower(arena: *mem.Arena, tree: *Ast, sem: *Sema, out: *IrModule): bool {
         var fdecl = ast_fns[sf.declaration]
         var is_trait_template = fdecl.owner_trait != (~0 as u32) && sf.owner_record == (~0 as u32) && sf.owner_enum == (~0 as u32)
         var is_template = is_trait_template || (fdecl.type_parameters.count > 0 && sf.arguments.len == 0)
-        var is_spec = sf.owner_record != (~0 as u32) || (fdecl.owner_trait != (~0 as u32) && sf.owner_enum != (~0 as u32)) || (fdecl.type_parameters.count > 0 && sf.arguments.len > 0)
+        var is_spec = fdecl.is_lambda || sf.owner_record != (~0 as u32) || (fdecl.owner_trait != (~0 as u32) && sf.owner_enum != (~0 as u32)) || (fdecl.type_parameters.count > 0 && sf.arguments.len > 0)
         var first_param = out.parameters.len as u32
         var ptypes = sf.param_types.as_slice()
         for pt in ptypes {

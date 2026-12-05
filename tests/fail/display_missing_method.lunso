@@ -1,0 +1,10 @@
+// expect-stderr: struct does not implement Display fmt
+
+struct Plain : Display {
+    x: i32
+}
+
+fun main(): i32 {
+    var p = Plain { x: 1 }
+    return p.x
+}

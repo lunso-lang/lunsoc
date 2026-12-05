@@ -1,0 +1,14 @@
+// expect-stderr: struct does not implement required trait method
+
+trait Eq {
+    fun custom_eq(self: *const Self): bool
+}
+
+struct Foo : Eq {
+    x: i32
+}
+
+fun main(): i32 {
+    var f = Foo { x: 1 }
+    return f.x
+}

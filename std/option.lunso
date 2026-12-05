@@ -1,0 +1,37 @@
+ext fun lunso_sys_exit(code: i32)
+
+pub enum Option[T] {
+    Some(T),
+    None,
+}
+
+pub fun is_some[T](opt: Option[T]): bool {
+    match opt {
+        Option.Some(_) => return true
+        Option.None => return false
+    }
+}
+
+pub fun is_none[T](opt: Option[T]): bool {
+    return !is_some(opt)
+}
+
+pub fun unwrap[T](opt: Option[T]): T {
+    match opt {
+        Option.Some(val) => return val
+        Option.None => lunso_sys_exit(1)
+    }
+    var dummy: T
+    return dummy
+}
+
+pub fun unwrap_or[T](opt: Option[T], default_val: T): T {
+    match opt {
+        Option.Some(val) => return val
+        Option.None => return default_val
+    }
+}
+
+pub fun some[T](value: T): Option[T] {
+    return Option.Some(value)
+}

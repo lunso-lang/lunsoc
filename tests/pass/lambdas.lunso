@@ -1,0 +1,57 @@
+// expect-exit: 0
+// lunsoc-only
+
+import std.slice
+
+fun apply(x: i32, f: fun(i32): i32): i32 {
+    return f(x)
+}
+
+fun main(): i32 {
+    // Arrow expression lambda stored in variable
+    var add10: fun(i32): i32 = fun(x: i32): i32 => x + 10
+    if add10(5) != 15 { return 1 }
+
+    // Block body lambda passed to function
+    var res = apply(4, fun(n: i32): i32 {
+        var sq = n * n
+        return sq + 1
+    })
+    if res != 17 { return 2 }
+
+    // Zero-arg lambda
+    var answer = fun(): i32 => 42
+    if answer() != 42 { return 3 }
+
+    // Void lambdas (arrow and block)
+    var counter: i32 = 0
+    var inc = fun(p: *i32) => *p += 1
+    var add5 = fun(p: *i32) { *p += 5 }
+    inc(&counter)
+    add5(&counter)
+    if counter != 6 { return 4 }
+
+    // Immediately invoked lambda
+    if (fun(x: i32): i32 => x * 3)(7) != 21 { return 5 }
+
+    // Nested lambda
+    var outer = fun(x: i32): i32 {
+        var inner = fun(y: i32): i32 => y * 2
+        return inner(x) + 1
+    }
+    if outer(6) != 13 { return 6 }
+
+    // Integration with std.slice
+    var nums = [5, 1, 4, 2, 3]
+    slice.sort(nums[0..5], fun(a: i32, b: i32): i32 => a - b)
+    if nums[0] != 1 || nums[4] != 5 { return 7 }
+
+    var idx = slice.find_by(nums[0..5], fun(x: i32): bool => x > 3)
+    if idx != 3 { return 8 }
+
+    if !slice.any_of(nums[0..5], fun(x: i32): bool => x == 4) { return 9 }
+    if !slice.all_of(nums[0..5], fun(x: i32): bool => x > 0) { return 10 }
+    if slice.count_by(nums[0..5], fun(x: i32): bool => x % 2 == 0) != 2 { return 11 }
+
+    return 0
+}

@@ -1,0 +1,100 @@
+// expect-exit: 0
+// lunsoc-only
+
+import std.collections { Vec, Stack, HashMap, vec_new, hashmap_new }
+import std.iter { Iterable, Iterator }
+import std.mem
+import std.option.Option
+
+struct CounterIter : Iterator {
+    type Item = i32
+    cur: i32
+    end: i32
+
+    pub fun next(self: *Self): Option[i32] {
+        if self.cur >= self.end {
+            return Option.None
+        }
+        var v = self.cur
+        self.cur += 1
+        return Option.Some(v)
+    }
+}
+
+struct Counter : Iterable {
+    type Iter = CounterIter
+    start: i32
+    end: i32
+
+    pub fun iter(self: *const Self): CounterIter {
+        return CounterIter { cur: self.start, end: self.end }
+    }
+}
+
+fun main(): i32 {
+    // 1. Custom Iterable with Iterator + break/continue + index
+    var c = Counter { start: 1, end: 10 }
+    var csum: i32 = 0
+    var idx_sum: i64 = 0
+    for i, x in c {
+        if x == 2 { continue }
+        if x == 6 { break }
+        csum += x
+        idx_sum += i
+    }
+    // 1 + 3 + 4 + 5 = 13, indices: 0 + 2 + 3 + 4 = 9
+    if csum != 13 || idx_sum != 9 { return 1 }
+
+    // 2. Direct Iterator
+    var it = CounterIter { cur: 10, end: 13 }
+    var isum: i32 = 0
+    for x in it {
+        isum += x
+    }
+    if isum != 33 { return 2 }
+
+    // 3. Vec[i32]
+    var v: Vec[i32]
+    defer v.deinit()
+    for n in 1..5 {
+        _ = v.push(&n)
+    }
+    var vsum: i32 = 0
+    for i, x in v {
+        vsum += x + (i as i32)
+    }
+    // (1+0) + (2+1) + (3+2) + (4+3) = 16
+    if vsum != 16 { return 3 }
+
+    // 4. Stack[i32]
+    var arena: mem.Arena
+    if arena.init(4096) < 0 { return 4 }
+    defer arena.deinit()
+    var st: Stack[i32]
+    st.init(&arena, 4) or { return 5 }
+    for n in 1..4 {
+        st.push(n * 10) or { return 5 }
+    }
+    var ssum: i32 = 0
+    for x in st {
+        ssum += x
+    }
+    if ssum != 60 { return 6 }
+
+    // 5. HashMap[[]const u8, i64]
+    var m: HashMap[[]const u8, i64]
+    defer m.deinit()
+    _ = m.put("a", 10)
+    _ = m.put("b", 20)
+    _ = m.put("c", 30)
+    _ = m.remove("b")
+    var msum: i64 = 0
+    var count: i32 = 0
+    for entry in m {
+        msum += entry.value
+        count += 1
+    }
+    if count != 2 || msum != 40 { return 7 }
+
+    return 0
+}
