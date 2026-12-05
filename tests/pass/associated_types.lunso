@@ -1,7 +1,7 @@
 // expect-exit: 0
 // lunsoc-only
 
-import std.option.Option
+import std.option { Option, unwrap_or }
 
 pub trait Iterator {
     type Item
@@ -102,11 +102,11 @@ fun first_iterable_item[C: Iterable](col: *const C): Option[C.Iter.Item] {
 fun main(): i32 {
     var r = MyRange { start: 3, end: 6 }
     var ri = r.iter()
-    if first_iter_item(&ri).unwrap_or(-1) != 3 { return 1 }
-    if first_iterable_item(&r).unwrap_or(-1) != 3 { return 2 }
+    if unwrap_or(first_iter_item(&ri), -1) != 3 { return 1 }
+    if unwrap_or(first_iterable_item(&r), -1) != 3 { return 2 }
 
     var p = Pair[i64] { first: 100, second: 200 }
-    if first_iterable_item(&p).unwrap_or(-1) != 100 { return 3 }
+    if unwrap_or(first_iterable_item(&p), -1) != 100 { return 3 }
 
     var k = Kind.Beta
     if k.code() != 20 { return 4 }

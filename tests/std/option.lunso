@@ -1,6 +1,6 @@
 // expect-exit: 0
 
-import std.option { Option, some }
+import std.option { Option, some, is_some, is_none, unwrap, unwrap_or }
 
 fun find_even(x: i32): Option[i32] {
     if x % 2 == 0 {
@@ -13,17 +13,17 @@ fun main(): i32 {
     var a = find_even(4)
     var b = find_even(5)
 
-    if !a.is_some() || a.is_none() { return 1 }
-    if b.is_some() || !b.is_none() { return 2 }
-    if a.unwrap() != 4 { return 3 }
-    if a.unwrap_or(99) != 4 { return 4 }
-    if b.unwrap_or(99) != 99 { return 5 }
+    if !is_some(a) || is_none(a) { return 1 }
+    if is_some(b) || !is_none(b) { return 2 }
+    if unwrap(a) != 4 { return 3 }
+    if unwrap_or(a, 99) != 4 { return 4 }
+    if unwrap_or(b, 99) != 99 { return 5 }
 
     var s = some("ok" as []const u8)
-    if s.unwrap_or("no") != "ok" { return 6 }
+    if unwrap_or(s, "no") != "ok" { return 6 }
 
     var n: Option[i64] = Option.None
-    if n.unwrap_or(123) != 123 { return 7 }
+    if unwrap_or(n, 123) != 123 { return 7 }
 
     return 0
 }

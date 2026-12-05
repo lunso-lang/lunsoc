@@ -1,34 +1,34 @@
-import std.os
+ext fun lunso_sys_exit(code: i32)
 
 pub enum Option[T] {
     Some(T),
     None,
+}
 
-    pub fun is_some(self: *const Self): bool {
-        match *self {
-            Option.Some(_) => return true
-            Option.None => return false
-        }
+pub fun is_some[T](opt: Option[T]): bool {
+    match opt {
+        Option.Some(_) => return true
+        Option.None => return false
     }
+}
 
-    pub fun is_none(self: *const Self): bool {
-        return !self.is_some()
+pub fun is_none[T](opt: Option[T]): bool {
+    return !is_some(opt)
+}
+
+pub fun unwrap[T](opt: Option[T]): T {
+    match opt {
+        Option.Some(val) => return val
+        Option.None => lunso_sys_exit(1)
     }
+    var dummy: T
+    return dummy
+}
 
-    pub fun unwrap(self: *const Self): T {
-        match *self {
-            Option.Some(val) => return val
-            Option.None => os.exit(1)
-        }
-        var dummy: T
-        return dummy
-    }
-
-    pub fun unwrap_or(self: *const Self, default_val: T): T {
-        match *self {
-            Option.Some(val) => return val
-            Option.None => return default_val
-        }
+pub fun unwrap_or[T](opt: Option[T], default_val: T): T {
+    match opt {
+        Option.Some(val) => return val
+        Option.None => return default_val
     }
 }
 

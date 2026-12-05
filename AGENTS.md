@@ -47,6 +47,7 @@ Compilation pipeline: `lexer` -> `parser` -> `modules` -> `sema` -> `ir` -> `qbe
 - `std/str.lunso` — Byte-slice string helpers (`equals`, `starts_with`, `ends_with`, `split`, `join`, `replace`, `trim`, `find`, `hash`, `parse_u64`, `parse_i64`) and owned `String`.
 - `std/parse.lunso` — Generic `parse[T](s)` for primitive types.
 - `std/option.lunso` — Generic `Option[T]` (`Some`, `None`, `is_some`, `is_none`, `unwrap`, `unwrap_or`, `some`).
+- `std/iter.lunso` — `Iterator` (`type Item`, `next`) and `Iterable` (`type Iter: Iterator`, `iter`) traits.
 - `std/collections.lunso` — Generic containers: `Vec[T]`, `StrMap[V]`, `Stack[T]`, `HashMap[K: Eq + Hash, V]`.
 - `std/slice.lunso` — Generic slice algorithms (`sort`, `is_sorted`, `reverse`, `fill`, `find_by`, `any_of`, `all_of`, `count_by`, `index_of`, `contains`).
 - `std/file.lunso` — Low-level `File` handle API (`open_read`, `open_write`, `read_into`, `write_to`, `read_all`, `write_all`).

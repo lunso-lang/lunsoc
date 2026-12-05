@@ -1,4 +1,5 @@
 import std.mem
+import std.option.Option
 
 fun col_str_equals(a: []const u8, b: []const u8): bool {
     if len(a) != len(b) { return false }
@@ -247,6 +248,28 @@ pub struct Vec[T] {
             return empty
         }
         return self.data[0..self.len]
+    }
+
+    pub fun iter(self: *const Self): VecIter[T] {
+        if self == null {
+            return VecIter[T] { data: null, idx: 0, len: 0 }
+        }
+        return VecIter[T] { data: self.data, idx: 0, len: self.len }
+    }
+}
+
+pub struct VecIter[T] {
+    data: *T
+    idx: u64
+    len: u64
+
+    pub fun next(self: *Self): Option[T] {
+        if self == null || self.idx >= self.len {
+            return Option.None
+        }
+        var item = self.data[self.idx]
+        self.idx += 1
+        return Option.Some(item)
     }
 }
 
@@ -533,6 +556,13 @@ pub struct Stack[T] {
             return empty
         }
         return self.items.as_slice()
+    }
+
+    pub fun iter(self: *const Self): VecIter[T] {
+        if self == null {
+            return VecIter[T] { data: null, idx: 0, len: 0 }
+        }
+        return self.items.iter()
     }
 }
 
@@ -823,5 +853,48 @@ pub struct HashMap[K: Eq + Hash, V] {
             }
         }
         return out
+    }
+
+    pub fun iter(self: *const Self): HashMapIter[K, V] {
+        if self == null {
+            return HashMapIter[K, V] { keys: null, values: null, states: null, idx: 0, cap: 0 }
+        }
+        return HashMapIter[K, V] {
+            keys: self.keys,
+            values: self.values,
+            states: self.states,
+            idx: 0,
+            cap: self.cap,
+        }
+    }
+}
+
+pub struct HashMapEntry[K, V] {
+    key: K
+    value: V
+}
+
+pub struct HashMapIter[K, V] {
+    keys: *K
+    values: *V
+    states: *u8
+    idx: u64
+    cap: u64
+
+    pub fun next(self: *Self): Option[HashMapEntry[K, V]] {
+        if self == null {
+            return Option.None
+        }
+        for self.idx < self.cap {
+            var i = self.idx
+            self.idx += 1
+            if self.states[i] == SLOT_USED {
+                return Option.Some(HashMapEntry[K, V] {
+                    key: self.keys[i],
+                    value: self.values[i],
+                })
+            }
+        }
+        return Option.None
     }
 }

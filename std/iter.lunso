@@ -1,0 +1,11 @@
+import std.option.Option
+
+pub trait Iterator {
+    type Item
+    fun next(self: *Self): Option[Self.Item]
+}
+
+pub trait Iterable {
+    type Iter: Iterator
+    fun iter(self: *const Self): Self.Iter
+}
