@@ -62,9 +62,22 @@ fun main(): i32 {
     }
 
     var extra: [3]i32 = [100, 200, 300]
+    if !nums.is_empty() || nums.first().is_some() || nums.last().is_some() {
+        mem.deinit(&arena)
+        return 17
+    }
     if nums.append_slice(extra[0..3]) < 0 || nums.len != 3 || nums.data[2] != 300 {
         mem.deinit(&arena)
         return 15
+    }
+    if nums.is_empty() || nums.first().unwrap_or(0) != 100 || nums.last().unwrap_or(0) != 300 {
+        mem.deinit(&arena)
+        return 18
+    }
+    nums.retain(fun(x: i32): bool => x != 200)
+    if nums.len != 2 || nums.data[0] != 100 || nums.data[1] != 300 {
+        mem.deinit(&arena)
+        return 19
     }
     var buf: Vec[u8]
     if buf.init(&arena, 4) < 0 ||

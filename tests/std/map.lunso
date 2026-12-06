@@ -56,12 +56,23 @@ fun main(): i32 {
     if !m.remove("7") || m.remove("7") || m.has("7") || m.len != 39 {
         return 10
     }
-    if m.set("7", 999) < 0 || !m.get("7", &v7) || v7 != 999 || m.len != 40 {
+    if m.set("7", 999) < 0 || !m.get("7", &v7) || v7 != 999 || m.len != 40 || m.is_empty() {
         return 11
     }
 
+    var count: i64 = 0
+    for entry in m {
+        if len(entry.key) == 0 {
+            return 13
+        }
+        count += 1
+    }
+    if count != 40 {
+        return 14
+    }
+
     m.clear()
-    if m.len != 0 || m.has("0") {
+    if m.len != 0 || !m.is_empty() || m.has("0") {
         return 12
     }
 

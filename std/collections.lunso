@@ -228,6 +228,40 @@ pub struct Vec[T] {
         return true
     }
 
+    pub fun is_empty(self: *const Self): bool {
+        return self == null || self.len == 0
+    }
+
+    pub fun first(self: *const Self): Option[T] {
+        if self == null || self.len == 0 {
+            return Option.None
+        }
+        return Option.Some(self.data[0])
+    }
+
+    pub fun last(self: *const Self): Option[T] {
+        if self == null || self.len == 0 {
+            return Option.None
+        }
+        return Option.Some(self.data[self.len - 1])
+    }
+
+    pub fun retain(self: *Self, pred: fun(T): bool) {
+        if self == null || self.len == 0 {
+            return
+        }
+        var write_idx: u64 = 0
+        for i in 0..self.len {
+            if pred(self.data[i]) {
+                if write_idx != i {
+                    self.data[write_idx] = self.data[i]
+                }
+                write_idx += 1
+            }
+        }
+        self.len = write_idx
+    }
+
     pub fun clear(self: *Self) {
         if self != null {
             self.len = 0
@@ -479,6 +513,10 @@ pub struct StrMap[V] {
         return true
     }
 
+    pub fun is_empty(self: *const Self): bool {
+        return self == null || self.len == 0
+    }
+
     pub fun clear(self: *Self) {
         if self == null {
             return
@@ -488,6 +526,49 @@ pub struct StrMap[V] {
         }
         self.len = 0
         self.used = 0
+    }
+
+    pub fun iter(self: *const Self): StrMapIter[V] {
+        if self == null {
+            return StrMapIter[V] { keys: null, values: null, states: null, idx: 0, cap: 0 }
+        }
+        return StrMapIter[V] {
+            keys: self.keys,
+            values: self.values,
+            states: self.states,
+            idx: 0,
+            cap: self.cap,
+        }
+    }
+}
+
+pub struct StrMapEntry[V] {
+    key: []u8
+    value: V
+}
+
+pub struct StrMapIter[V] {
+    keys: *[]u8
+    values: *V
+    states: *u8
+    idx: u64
+    cap: u64
+
+    pub fun next(self: *Self): Option[StrMapEntry[V]] {
+        if self == null {
+            return Option.None
+        }
+        for self.idx < self.cap {
+            var i = self.idx
+            self.idx += 1
+            if self.states[i] == SLOT_USED {
+                return Option.Some(StrMapEntry[V] {
+                    key: self.keys[i],
+                    value: self.values[i],
+                })
+            }
+        }
+        return Option.None
     }
 }
 
