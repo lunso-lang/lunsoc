@@ -1,3 +1,4 @@
+import std.iter { Iterable, Iterator }
 import std.mem
 import std.option.Option
 
@@ -36,7 +37,8 @@ pub fun vec_new[T](): Vec[T] {
     }
 }
 
-pub struct Vec[T] {
+pub struct Vec[T] : Iterable {
+    type Iter = VecIter[T]
     data: *T
     len: u64
     cap: u64
@@ -292,7 +294,8 @@ pub struct Vec[T] {
     }
 }
 
-pub struct VecIter[T] {
+pub struct VecIter[T] : Iterator {
+    type Item = T
     data: *T
     idx: u64
     len: u64
@@ -319,7 +322,8 @@ const SLOT_EMPTY: u8 = 0
 const SLOT_USED: u8 = 1
 const SLOT_TOMBSTONE: u8 = 2
 
-pub struct StrMap[V] {
+pub struct StrMap[V] : Iterable {
+    type Iter = StrMapIter[V]
     keys: *[]u8
     values: *V
     hashes: *u64
@@ -547,7 +551,8 @@ pub struct StrMapEntry[V] {
     value: V
 }
 
-pub struct StrMapIter[V] {
+pub struct StrMapIter[V] : Iterator {
+    type Item = StrMapEntry[V]
     keys: *[]u8
     values: *V
     states: *u8
@@ -584,7 +589,8 @@ fun next_pow2(n: u64): u64 {
     return cap
 }
 
-pub struct Stack[T] {
+pub struct Stack[T] : Iterable {
+    type Iter = VecIter[T]
     items: Vec[T]
 
     pub fun init(self: *Self, arena: *mem.Arena, initial_cap: u64): !void {
@@ -660,7 +666,8 @@ pub fun hashmap_new[K: Eq + Hash, V](): HashMap[K, V] {
     }
 }
 
-pub struct HashMap[K: Eq + Hash, V] {
+pub struct HashMap[K: Eq + Hash, V] : Iterable {
+    type Iter = HashMapIter[K, V]
     keys: *K
     values: *V
     hashes: *u64
@@ -955,7 +962,8 @@ pub struct HashMapEntry[K, V] {
     value: V
 }
 
-pub struct HashMapIter[K, V] {
+pub struct HashMapIter[K, V] : Iterator {
+    type Item = HashMapEntry[K, V]
     keys: *K
     values: *V
     states: *u8
