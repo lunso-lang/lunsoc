@@ -208,6 +208,19 @@ pub fun unify_param_ast(c: *Checker, param_ast: u32, actual: SemaType, fdecl: As
                 }
             }
         }
+        AstData.FuncType(ft) => {
+            if actual.kind == TypeKind.Func && (actual.record as u64) < c.sema.func_types.len {
+                var sft = &c.sema.func_types.data[actual.record]
+                if ft.params.count == (sft.params.len as u32) {
+                    for var i: u32 = 0; i < ft.params.count; i += 1 {
+                        unify_param_ast(c, children[ft.params.first + i], sft.params.data[i], fdecl, inferred)
+                    }
+                    if ft.return_type != NODE_NONE {
+                        unify_param_ast(c, ft.return_type, sft.result, fdecl, inferred)
+                    }
+                }
+            }
+        }
         else => {}
     }
 }

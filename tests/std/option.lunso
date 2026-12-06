@@ -35,9 +35,9 @@ fun main(): i32 {
     if b.unwrap_or_else(fun(): i32 => 55) != 55 { return 14 }
     if unwrap_or_else(a, fun(): i32 => 55) != 4 { return 15 }
 
-    var m1 = map.[i32, i64](a, fun(x: i32): i64 => (x as i64) * 10)
+    var m1 = map(a, fun(x: i32): i64 => (x as i64) * 10)
     if m1.unwrap_or(0) != 40 { return 16 }
-    var m2 = map.[i32, i64](b, fun(x: i32): i64 => (x as i64) * 10)
+    var m2 = map(b, fun(x: i32): i64 => (x as i64) * 10)
     if m2.is_some() { return 17 }
 
     var f1 = a.filter(fun(x: i32): bool => x > 2)
@@ -45,9 +45,9 @@ fun main(): i32 {
     var f2 = filter(a, fun(x: i32): bool => x > 10)
     if f2.is_some() { return 19 }
 
-    var c1 = and_then.[i32, i32](a, half_if_even)
+    var c1 = and_then(a, half_if_even)
     if c1.unwrap_or(0) != 2 { return 20 }
-    var c2 = and_then.[i32, i32](b, half_if_even)
+    var c2 = and_then(b, half_if_even)
     if c2.is_some() { return 21 }
 
     var o1 = b.or_else(fun(): Option[i32] => Option.Some(12))
