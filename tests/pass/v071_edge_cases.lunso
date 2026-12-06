@@ -1,0 +1,102 @@
+// expect-exit: 0
+// lunsoc-only
+
+import std.collections { Vec, Stack, HashMap, StrMap }
+import std.fmt
+import std.iter { Iterable, Iterator }
+import std.mem
+import std.option { Option, map, some }
+
+fun make_fn(): fun(i32): i32 {
+    return fun(x: i32): i32 => x + 7
+}
+
+struct FnHolder {
+    cb: fun(i32): i32
+}
+
+trait Producer {
+    type Item
+    fun make(self: *const Self): Self.Item
+    fun make_opt(self: *const Self): Option[Self.Item] {
+        return Option.Some(self.make())
+    }
+}
+
+struct IntProd : Producer {
+    type Item = i32
+    val: i32
+    pub fun make(self: *const Self): i32 {
+        return self.val
+    }
+}
+
+fun first_via_iter[C: Iterable](c: *const C): Option[C.Iter.Item] {
+    var it = c.iter()
+    return it.next()
+}
+
+struct Pair[A: Ord + Display, B: Ord + Display] : Ord, Display {
+    a: A
+    b: B
+
+    pub fun fmt(self: *const Self, b: *fmt.Builder) {
+        b.str("Pair")
+    }
+}
+
+fun test_defer_in_for(): i32 {
+    var v: Vec[i32]
+    defer v.deinit()
+    for n in 1..5 {
+        _ = v.push(&n)
+    }
+    var acc: i32 = 0
+    for x in v {
+        var cur = x
+        defer { acc += cur }
+        if x == 2 { continue }
+        if x == 4 { break }
+    }
+    return acc
+}
+
+fun main(): i32 {
+    var f = make_fn()
+    if f(3) != 10 { return 1 }
+
+    var h = FnHolder { cb: fun(x: i32): i32 => x * 2 }
+    if (h.cb)(5) != 10 { return 2 }
+
+    var p = IntProd { val: 42 }
+    if p.make_opt().unwrap_or(0) != 42 { return 3 }
+
+    var v: Vec[i32]
+    defer v.deinit()
+    var x1: i32 = 11
+    _ = v.push(&x1)
+    if first_via_iter(&v).unwrap_or(0) != 11 { return 4 }
+
+    var arena: mem.Arena
+    if arena.init(1024) < 0 { return 5 }
+    defer arena.deinit()
+
+    var sm: StrMap[i64]
+    if sm.init(&arena, 4) < 0 { return 6 }
+    _ = sm.set("k", 99)
+    var sm_first = first_via_iter(&sm)
+    if sm_first.is_none() || sm_first.unwrap().value != 99 { return 7 }
+
+    var mapped = map(some(5 as i32), fun(x: i32): i64 => (x as i64) * 3)
+    if mapped.unwrap_or(0) != 15 { return 8 }
+
+    var p1 = Pair[i32, []const u8] { a: 1, b: "a" }
+    var p2 = Pair[i32, []const u8] { a: 1, b: "b" }
+    if !(p1 < p2) { return 9 }
+    var s = fmt.format(&arena, "{}", p1)
+    if s != "Pair" { return 10 }
+
+    if test_defer_in_for() != 10 { return 11 }
+
+    return 0
+}

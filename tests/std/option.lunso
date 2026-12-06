@@ -1,10 +1,17 @@
 // expect-exit: 0
 
-import std.option { Option, some, is_some, is_none, unwrap, unwrap_or }
+import std.option { Option, some, is_some, is_none, unwrap, expect, unwrap_or, unwrap_or_else, filter, or_else, map, and_then }
 
 fun find_even(x: i32): Option[i32] {
     if x % 2 == 0 {
         return some(x)
+    }
+    return Option.None
+}
+
+fun half_if_even(x: i32): Option[i32] {
+    if x % 2 == 0 {
+        return Option.Some(x / 2)
     }
     return Option.None
 }
@@ -18,6 +25,35 @@ fun main(): i32 {
     if unwrap(a) != 4 { return 3 }
     if unwrap_or(a, 99) != 4 { return 4 }
     if unwrap_or(b, 99) != 99 { return 5 }
+
+    if !a.is_some() || a.is_none() { return 8 }
+    if b.is_some() || !b.is_none() { return 9 }
+    if a.unwrap() != 4 { return 10 }
+    if a.expect("should be some") != 4 { return 11 }
+    if expect(a, "should be some") != 4 { return 12 }
+    if b.unwrap_or(77) != 77 { return 13 }
+    if b.unwrap_or_else(fun(): i32 => 55) != 55 { return 14 }
+    if unwrap_or_else(a, fun(): i32 => 55) != 4 { return 15 }
+
+    var m1 = map(a, fun(x: i32): i64 => (x as i64) * 10)
+    if m1.unwrap_or(0) != 40 { return 16 }
+    var m2 = map(b, fun(x: i32): i64 => (x as i64) * 10)
+    if m2.is_some() { return 17 }
+
+    var f1 = a.filter(fun(x: i32): bool => x > 2)
+    if f1.unwrap_or(0) != 4 { return 18 }
+    var f2 = filter(a, fun(x: i32): bool => x > 10)
+    if f2.is_some() { return 19 }
+
+    var c1 = and_then(a, half_if_even)
+    if c1.unwrap_or(0) != 2 { return 20 }
+    var c2 = and_then(b, half_if_even)
+    if c2.is_some() { return 21 }
+
+    var o1 = b.or_else(fun(): Option[i32] => Option.Some(12))
+    if o1.unwrap_or(0) != 12 { return 22 }
+    var o2 = or_else(a, fun(): Option[i32] => Option.Some(12))
+    if o2.unwrap_or(0) != 4 { return 23 }
 
     var s = some("ok" as []const u8)
     if unwrap_or(s, "no") != "ok" { return 6 }

@@ -2,6 +2,17 @@
 
 All notable changes to `lunsoc` are documented in this file.
 
+## [0.7.1] - 2026-12-06
+
+### Added
+- **`std.option`**: added methods directly on `Option[T]` (`is_some`, `is_none`, `unwrap`, `expect`, `unwrap_or`, `unwrap_or_else`, `filter`, `or_else`) and `expect`, `unwrap_or_else`, `filter`, `or_else`, `map`, `and_then` combinators.
+- **`std.collections`**: added `Vec.is_empty`, `Vec.first`, `Vec.last`, `Vec.retain`, and `StrMap.is_empty`, `StrMap.iter` (`StrMapEntry`, `StrMapIter`); implemented `Iterable` and `Iterator` explicitly on `Vec`, `Stack`, `HashMap`, `StrMap`, and their iterators.
+- **`std.slice`**: added `map_into` and `binary_search_ord`.
+- **Generic inference**: added `FuncType` (`fun(T): U`) unification in `unify_param_ast` so generic calls with lambda/function-pointer arguments infer parameter and return type arguments automatically.
+
+### Changed
+- Updated CI and release workflows to bootstrap from `lunsoc v0.7.0`.
+
 ## [0.7.0] - 2026-12-05
 
 ### Added
