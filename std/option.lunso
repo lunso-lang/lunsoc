@@ -1,34 +1,123 @@
 ext fun lunso_sys_exit(code: i32)
+ext fun lunso_sys_write(fd: i32, buffer: *const u8, count: u64): i64
 
 pub enum Option[T] {
     Some(T),
     None,
+
+    pub fun is_some(self: *const Self): bool {
+        match *self {
+            Option.Some(_) => return true
+            Option.None => return false
+        }
+    }
+
+    pub fun is_none(self: *const Self): bool {
+        return !self.is_some()
+    }
+
+    pub fun unwrap(self: *const Self): T {
+        match *self {
+            Option.Some(val) => return val
+            Option.None => lunso_sys_exit(1)
+        }
+        var dummy: T
+        return dummy
+    }
+
+    pub fun expect(self: *const Self, msg: []const u8): T {
+        match *self {
+            Option.Some(val) => return val
+            Option.None => {
+                if len(msg) > 0 {
+                    lunso_sys_write(2, data(msg), len(msg) as u64)
+                    var nl: u8 = '\n'
+                    lunso_sys_write(2, &nl, 1)
+                }
+                lunso_sys_exit(1)
+            }
+        }
+        var dummy: T
+        return dummy
+    }
+
+    pub fun unwrap_or(self: *const Self, default_val: T): T {
+        match *self {
+            Option.Some(val) => return val
+            Option.None => return default_val
+        }
+    }
+
+    pub fun unwrap_or_else(self: *const Self, f: fun(): T): T {
+        match *self {
+            Option.Some(val) => return val
+            Option.None => return f()
+        }
+    }
+
+    pub fun filter(self: *const Self, pred: fun(T): bool): Option[T] {
+        match *self {
+            Option.Some(val) => {
+                if pred(val) {
+                    return Option.Some(val)
+                }
+                return Option.None
+            }
+            Option.None => return Option.None
+        }
+    }
+
+    pub fun or_else(self: *const Self, f: fun(): Option[T]): Option[T] {
+        match *self {
+            Option.Some(val) => return Option.Some(val)
+            Option.None => return f()
+        }
+    }
 }
 
 pub fun is_some[T](opt: Option[T]): bool {
-    match opt {
-        Option.Some(_) => return true
-        Option.None => return false
-    }
+    return opt.is_some()
 }
 
 pub fun is_none[T](opt: Option[T]): bool {
-    return !is_some(opt)
+    return opt.is_none()
 }
 
 pub fun unwrap[T](opt: Option[T]): T {
-    match opt {
-        Option.Some(val) => return val
-        Option.None => lunso_sys_exit(1)
-    }
-    var dummy: T
-    return dummy
+    return opt.unwrap()
+}
+
+pub fun expect[T](opt: Option[T], msg: []const u8): T {
+    return opt.expect(msg)
 }
 
 pub fun unwrap_or[T](opt: Option[T], default_val: T): T {
+    return opt.unwrap_or(default_val)
+}
+
+pub fun unwrap_or_else[T](opt: Option[T], f: fun(): T): T {
+    return opt.unwrap_or_else(f)
+}
+
+pub fun filter[T](opt: Option[T], pred: fun(T): bool): Option[T] {
+    return opt.filter(pred)
+}
+
+pub fun or_else[T](opt: Option[T], f: fun(): Option[T]): Option[T] {
+    return opt.or_else(f)
+}
+
+pub fun map[T, U](opt: Option[T], f: fun(T): U): Option[U] {
     match opt {
-        Option.Some(val) => return val
-        Option.None => return default_val
+        Option.Some(val) => return Option.Some(f(val))
+        Option.None => return Option.None
+    }
+}
+
+pub fun and_then[T, U](opt: Option[T], f: fun(T): Option[U]): Option[U] {
+    match opt {
+        Option.Some(val) => return f(val)
+        Option.None => return Option.None
     }
 }
 
